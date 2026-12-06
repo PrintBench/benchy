@@ -22,7 +22,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Fetch GitHub branches and tags
+      - name: Fetch GitHub branches and tags for the mirror
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -30,10 +30,11 @@ jobs:
           git init --bare --quiet "$source_repo"
           GITHUB_AUTH_HEADER="Authorization: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
           export GITHUB_AUTH_HEADER
+          # Dependabot rebases can make its branches diverge from their GitLab copies.
           git -C "$source_repo" \
             --config-env="http.${GITHUB_SERVER_URL}/.extraheader=GITHUB_AUTH_HEADER" \
             fetch --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" \
-            'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'
+            'refs/heads/*:refs/heads/*' '^refs/heads/dependabot/*' 'refs/tags/*:refs/tags/*'
 
       - name: Push branches and tags to GitLab
         env:
