@@ -19,7 +19,7 @@
     "discord.js": "14.28.1"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.4",
     "prettier": "3.10.1",
     "typescript": "5.9.3"
   }
