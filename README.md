@@ -100,8 +100,8 @@ For an existing Dockerfile deployment, stop the old app and back up its SQLite v
 ## Operate Benchy
 
 - In GitHub **Settings → Webhooks → Recent Deliveries**, redeliver events that failed during a Benchy outage. GitHub does not automatically resend failed attempts. If GitHub got a `202`, inspect Benchy's queue instead.
-- In the Coolify container terminal, run `npm run maintenance -- status` to see delivery counts, failed deliveries, and unresolved moderation operations. After fixing a permission or configuration issue, use `npm run maintenance -- retry-job JOB_ID`. Successful sends are reconciled by a delivery marker when the send response was interrupted.
-- An uncertain Support post creation is checked against Benchy's forum posts when a moderator repeats the action. If it stays unresolved, first verify in Discord that the original has no matching post, then run `npm run maintenance -- reset-route SOURCE_MESSAGE_ID` and repeat **Send to Support**.
+- On the Docker host, run `docker exec <benchy-container> /nodejs/bin/node /app/dist/src/maintenance.js status` to see delivery counts, failed deliveries, and unresolved moderation operations. After fixing a permission or configuration issue, run the same command with `retry-job JOB_ID` in place of `status`. Successful sends are reconciled by a delivery marker when the send response was interrupted.
+- An uncertain Support post creation is checked against Benchy's forum posts when a moderator repeats the action. If it stays unresolved, first verify in Discord that the original has no matching post, then run the maintenance command with `reset-route SOURCE_MESSAGE_ID` and repeat **Send to Support**.
 - Back up the data volume using a SQLite-aware backup, or stop the application while making a copy. Keep the same volume when rolling back the image. If moving to a fresh volume, the release snapshot establishes a fresh baseline and the previous delivery and welcome history is lost.
 - The SQLite volume contains delivery state and pending moderation reasons. Restrict access to the deployment and backups. Keep the webhook secret and Discord token out of the repository.
 
