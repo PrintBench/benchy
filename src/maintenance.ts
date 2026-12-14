@@ -6,7 +6,7 @@ if (
   (!id || !["retry-job", "reset-route"].includes(command))
 ) {
   console.error(
-    "Usage: npm run maintenance -- status | retry-job JOB_ID | reset-route SOURCE_MESSAGE_ID",
+    "Usage: node dist/src/maintenance.js <status | retry-job JOB_ID | reset-route SOURCE_MESSAGE_ID>",
   );
   process.exit(1);
 }
