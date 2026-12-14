@@ -747,3 +747,58 @@ test("roadmap and community limits are independent, with both using the same del
     /roadmap channel/,
   );
 });
+
+test("a digest 401 explains the token setting without blocking immediate sync", async () => {
+  const c = config({
+    digest: { enabled: true, repositories: ["PrintBench/app"] },
+  });
+  const { db } = await setup(c);
+  let calls = 0;
+  const api = new GitHub("  private-test-value  ", async (_url, init) => {
+    calls++;
+    assert.equal(
+      new Headers(init?.headers).get("authorization"),
+      "Bearer private-test-value",
+    );
+    if (calls === 1) return new Response("private-test-value", { status: 401 });
+    return Response.json({ sha: "clean", tree: [] });
+  });
+  const engine = new Engine(c, db, api);
+  await assert.rejects(engine.digest(Date.now(), false), (error) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /401.*COMMUNITY_GITHUB_TOKEN/);
+    assert.doesNotMatch(error.message, /private-test-value/);
+    return true;
+  });
+  assert.equal(api.retryAt, 0);
+  assert.equal(api.authenticationFailed, true);
+  await engine.sync();
+  assert.equal(calls, 2);
+  assert.equal(api.authenticationFailed, false);
+});
+
+test("automatic digest authentication failures wait for recovery without consuming attempts", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-13T19:00Z"),
+  });
+  const c = config({
+    digest: { enabled: true, repositories: ["PrintBench/app"] },
+  });
+  const { db } = await setup(c, {});
+  let calls = 0;
+  const api = new GitHub(undefined, async () => {
+    calls++;
+    return new Response(null, { status: 401 });
+  });
+  const engine = new Engine(c, db, api);
+  await engine.tick(discord().guild);
+  assert.match(db.read("digestError", ""), /401.*Set COMMUNITY_GITHUB_TOKEN/);
+  assert.equal(db.read("digestFailure", null), null);
+  t.mock.timers.tick(3600000);
+  await engine.tick(discord().guild);
+  assert.equal(calls, 1);
+  await assert.rejects(engine.sync(), /401.*COMMUNITY_GITHUB_TOKEN/);
+  assert.equal(calls, 2);
+  assert.equal(api.retryAt, 0);
+});

@@ -4,7 +4,7 @@ import { UserError } from "../discord.js";
 import { errorDetails, log } from "../log.js";
 import { hash, localDate, type Post, type Settings } from "./content.js";
 import { generate, period } from "./digest.js";
-import { GitHub, sync } from "./provider.js";
+import { GitHub, GitHubAuthenticationError, sync } from "./provider.js";
 import { backoff, destination, publish, recover } from "./publisher.js";
 import { eligible, type CommunityStore } from "./store.js";
 
@@ -159,6 +159,8 @@ export class Engine {
       const start =
         c.scheduling.start_date ?? (first || localDate(now, c).toString());
       if (
+        // Manual commands and regular repository sync can confirm recovery.
+        !this.api.authenticationFailed &&
         now >= this.api.retryAt &&
         localDate(window.end, c).toString() >= start &&
         db.read(window.id, undefined) === undefined &&
@@ -168,13 +170,15 @@ export class Engine {
         try {
           await this.digest(now, true);
         } catch (error) {
-          const attempts =
-            (failure.id === window.id ? failure.attempts : 0) + 1;
-          db.write("digestFailure", {
-            id: window.id,
-            attempts,
-            next: Math.max(this.api.retryAt, Date.now() + backoff(attempts)),
-          });
+          if (!(error instanceof GitHubAuthenticationError)) {
+            const attempts =
+              (failure.id === window.id ? failure.attempts : 0) + 1;
+            db.write("digestFailure", {
+              id: window.id,
+              attempts,
+              next: Math.max(this.api.retryAt, Date.now() + backoff(attempts)),
+            });
+          }
           db.write("digestError", explain(error));
           log("error", "community_digest_failed", {
             reason: explain(error),

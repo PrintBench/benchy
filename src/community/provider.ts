@@ -4,7 +4,22 @@ import { hash, parsePost, type Post, type Settings } from "./content.js";
 import { backoff, format } from "./publisher.js";
 import type { CommunityStore, FileEntry } from "./store.js";
 
+export class GitHubAuthenticationError extends UserError {
+  readonly status = 401;
+  constructor(hasToken: boolean) {
+    super(
+      hasToken
+        ? "GitHub authentication failed (401). Check COMMUNITY_GITHUB_TOKEN for an expired, revoked or incorrectly copied token. Set the raw token without quotes or a Bearer prefix, then redeploy Benchy."
+        : "GitHub authentication required (401). Set COMMUNITY_GITHUB_TOKEN in the runtime environment and redeploy Benchy.",
+    );
+  }
+}
+
 export class GitHub {
+  private rejectedCredentials = false;
+  get authenticationFailed() {
+    return this.rejectedCredentials;
+  }
   private until = 0;
   get retryAt() {
     return this.until;
@@ -13,7 +28,9 @@ export class GitHub {
   constructor(
     private token?: string,
     private get = fetch,
-  ) {}
+  ) {
+    this.token = token?.trim();
+  }
   async request<T>(path: string): Promise<T> {
     if (Date.now() < this.until)
       throw new UserError(
@@ -29,6 +46,10 @@ export class GitHub {
         redirect: "error",
         signal: AbortSignal.timeout(15000),
       });
+      if (response.status === 401) {
+        this.rejectedCredentials = true;
+        throw new GitHubAuthenticationError(Boolean(this.token));
+      }
       if (!response.ok) {
         const retry = response.headers.get("retry-after");
         const reset =
@@ -46,10 +67,14 @@ export class GitHub {
         });
       }
       const data = await response.json();
+      this.rejectedCredentials = false;
       this.failures = 0;
       return data as T;
     } catch (error) {
-      if (discordStatus(error) !== 404)
+      if (
+        !(error instanceof GitHubAuthenticationError) &&
+        discordStatus(error) !== 404
+      )
         this.until = Math.max(
           this.until,
           Date.now() + backoff(++this.failures),
