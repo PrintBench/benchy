@@ -39,6 +39,12 @@ function loadCommunity() {
       config.community.raw,
       config.community.channels,
       config.community.overrides,
+      {
+        "welcome-and-rules": config.rules,
+        welcome: config.welcome,
+        support: config.support,
+        releases: config.releases,
+      },
     );
     if (c.enabled)
       return new Engine(
@@ -119,7 +125,7 @@ async function configureDiscord() {
   if (community) {
     const refresh = () =>
       startTask("community_sync", async () => {
-        await community.sync();
+        await community.syncAndMaintain(guild);
       });
     const tick = () => {
       if (guildReady())
@@ -127,7 +133,7 @@ async function configureDiscord() {
     };
     startTask("community_start", async () => {
       try {
-        await community.sync();
+        await community.syncAndMaintain(guild);
       } finally {
         tick();
         await community.validate(guild);
@@ -146,7 +152,9 @@ async function configureDiscord() {
     application: applicationId,
   });
   startTask("reconcile_members", () => reconcileMemberEvents(guild, store));
-  startTask("drain_deliveries", () => drainJobs(guild, config, store));
+  startTask("drain_deliveries", () =>
+    drainJobs(guild, config, store, () => community?.greeting()),
+  );
 }
 
 function trackJoin(member: GuildMember) {
@@ -251,7 +259,7 @@ intervals.push(
   setInterval(() => {
     if (guildReady())
       startTask("drain_deliveries", () =>
-        drainJobs(configuredGuild!, config, store),
+        drainJobs(configuredGuild!, config, store, () => community?.greeting()),
       );
   }, 2_000),
 );

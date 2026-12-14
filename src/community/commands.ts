@@ -260,7 +260,7 @@ export async function communityInteraction(
       }
       case "sync": {
         const [result] = await Promise.all([
-          engine.sync(),
+          engine.syncAndMaintain(guild),
           engine.refreshRoadmap(true),
         ]);
         return (

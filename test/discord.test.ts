@@ -667,10 +667,11 @@ test("announcements only ping the release role for stable releases and welcome a
   const greeting = operations.find(
     (entry) => entry.channel === welcome,
   )!.message;
+  assert.match(JSON.stringify(greeting.embeds), new RegExp(`<#${rules}>`));
   assert.deepEqual(greeting.allowedMentions?.users, [author]);
   assert.deepEqual(linkRows(greeting), [
     [
-      ["Server rules", `https://discord.com/channels/${guildId}/${rules}`],
+      ["Welcome and rules", `https://discord.com/channels/${guildId}/${rules}`],
       ["Support forum", `https://discord.com/channels/${guildId}/${forum}`],
     ],
   ]);

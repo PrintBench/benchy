@@ -33,7 +33,7 @@ Benchy is the PrintBench Discord bot. It announces releases, posts newly opened 
 | `#support`              | Use a forum and create one moderator-only tag named **Solved**. Give Benchy View Channel, Send Messages, Read Message History, and Manage Threads. Give intended members View Channel and Send Messages in Threads. If a tag is required, Benchy uses the first available non-moderated tag other than Solved.  |
 | Support source channels | Give Benchy View Channel, Send Messages, Embed Links, and Read Message History. Use text channels with universal view and message history, or channels with the same view overwrites as Support and universal message history. Benchy checks these permissions and the original author's access before copying. |
 | `#mod-log`              | Deny View Channel to `@everyone`, and allow it for only Benchy's bot role and configured staff roles. Give Benchy Send Messages, Embed Links, and Read Message History. Server administrators retain Discord's inherent access.                                                                                 |
-| `#rules`                | Set `DISCORD_RULES_CHANNEL_ID`. Give Benchy View Channel, Send Messages, Embed Links, and Read Message History so it can publish and update its rules posts.                                                                                                                                                    |
+| `#welcome-and-rules`    | Set `DISCORD_RULES_CHANNEL_ID`. Give Benchy View Channel, Send Messages, Embed Links, Attach Files and Read Message History.                                                                                                                                                                                    |
 | `#welcome`              | Make it visible to new members after screening. Give Benchy View Channel, Send Messages, Embed Links, and Read Message History. Set the rules channel ID for the greeting link.                                                                                                                                 |
 | Other forums            | Grant Benchy View Channel and Manage Threads wherever staff should be able to use `/lock` and `/unlock`.                                                                                                                                                                                                        |
 
@@ -47,7 +47,15 @@ Turn off Discord's built-in system-channel join messages if they duplicate the n
 
 [Discord application setup](https://docs.discord.com/developers/quick-start/getting-started) · [Discord Community Onboarding](https://support.discord.com/hc/en-us/articles/11074987197975-Community-Onboarding-FAQ)
 
-## Publish the rules
+## Welcome and rules
+
+With community publishing enabled, Benchy reads `welcome.json` and `assets/weekly-schedule.png` from the configured community repository. Set `DISCORD_RULES_CHANNEL_ID` to the read-only welcome-and-rules channel and `DISCORD_WELCOME_CHANNEL_ID` to the channel where members are greeted after screening. The greeting links back to welcome-and-rules. If the repository is unavailable and no valid copy is cached, a short built-in greeting still links there.
+
+The supplied copy needs IDs for general, releases, install-help, bugs-and-ideas, dev-updates, feature-spotlight, print-talk and show-your-prints. Use `#channel-name` in descriptions. Benchy resolves names to Discord mentions. Unmapped names, invalid content or missing artwork leave the existing post intact.
+
+Run `/community validate` to check the content without posting. On startup, periodic refresh and `/community sync`, an unpaused Benchy maintains one message containing the ordered embeds and a single schedule image. You can pin it. Edits preserve the message ID and a deleted message is recreated. The guide is independent of the scheduled queue, Sunday digest and manual rules posts. Review any existing manual rules before enabling the guide to avoid duplicate rules.
+
+## Publish the rules manually
 
 Run `/setup rules` with **Manage Server** and access to the rules channel. Enter an embed title and paste Markdown into the first field. Use the optional second field for longer rules. Each field accepts up to 4,000 characters. Benchy splits longer text into embeds, using section or paragraph breaks where possible. It previews separate Discord messages when the combined embed text exceeds the 6,000-character limit for a single message.
 
@@ -270,16 +278,16 @@ Benchy groups published releases, merged PRs and opened or closed issues. It ide
 
 Commands require **Manage Server** and reply privately. Supply `confirm:true` for actions that change the queue or publish. Content IDs support autocomplete.
 
-| Command under `/community`                 | Use                                                                                          |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| `status`, `queue [page]`, `history [page]` | Check scheduler activity, overdue work, delivery IDs and failures.                           |
-| `sync`, `validate [page]`                  | Refresh GitHub content. Validation also checks Discord destinations and permissions.         |
-| `preview id`, `publish id`                 | Check the formatted post and attachment, then send it manually.                              |
-| `skip id`, `reschedule id at`              | Skip an item or set a persistent ISO timestamp override. Rescheduling reopens skipped posts. |
-| `pause`, `resume`                          | Stop or restart automatic publishing while keeping sync active.                              |
-| `retry id`                                 | Retry a failed delivery after correcting its cause and waiting for any rate limit.           |
-| `resolve id [absent]`                      | Search Discord for the original delivery marker.                                             |
-| `digest preview`, `digest publish`         | Generate a private preview or publish the weekly report.                                     |
+| Command under `/community`                 | Use                                                                                                                                    |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`, `queue [page]`, `history [page]` | Check scheduler activity, overdue work, delivery IDs and failures.                                                                     |
+| `sync`, `validate [page]`                  | Refresh GitHub content. Sync maintains the welcome post when unpaused. Validation checks destinations and permissions without posting. |
+| `preview id`, `publish id`                 | Check the formatted post and attachment, then send it manually.                                                                        |
+| `skip id`, `reschedule id at`              | Skip an item or set a persistent ISO timestamp override. Rescheduling reopens skipped posts.                                           |
+| `pause`, `resume`                          | Stop or restart automatic publishing while keeping sync active.                                                                        |
+| `retry id`                                 | Retry a failed delivery after correcting its cause and waiting for any rate limit.                                                     |
+| `resolve id [absent]`                      | Search Discord for the original delivery marker.                                                                                       |
+| `digest preview`, `digest publish`         | Generate a private preview or publish the weekly report.                                                                               |
 
 If a send times out, Benchy looks for its own message marker in the recorded channel. An interrupted claim becomes eligible for reconciliation after two minutes. Unmatched sends stay **uncertain** and block repeat delivery. Run `/community resolve id:… confirm:true` to check again. Only after manually verifying that the message is absent and waiting at least five minutes from the attempt, repeat with `absent:true`, then use `retry`. There is no force-send shortcut.
 

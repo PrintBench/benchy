@@ -7,7 +7,9 @@ import { UserError } from "../discord.js";
 
 const key = z.string().regex(/^[a-zA-Z0-9][\w-]{0,63}$/);
 const snowflake = z.string().regex(/^\d{17,20}$/);
-const image = z.string().regex(/^[A-Za-z0-9][\w-]{0,99}\.(png|jpe?g|webp)$/i);
+export const image = z
+  .string()
+  .regex(/^[A-Za-z0-9][\w-]{0,99}\.(png|jpe?g|webp)$/i);
 const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const repo = z.string().regex(/^[\w-]+\/[\w-][\w.-]*$/);
 const seriesSchema = z.strictObject({
@@ -106,6 +108,7 @@ const schema = z.strictObject({
     })
     .prefault({}),
   channels: z.record(key, snowflake),
+  references: z.record(key, snowflake),
   mention_roles: z.array(snowflake).default([]),
   series: z.record(key, seriesSchema),
   roadmap: z
@@ -159,6 +162,7 @@ export function settings(
   raw: string,
   channelIds: Record<string, string> = {},
   overrides?: CommunityOverrides,
+  references: Record<string, string> = {},
 ) {
   let input;
   try {
@@ -214,6 +218,7 @@ export function settings(
     ...overrides?.root,
     series,
     channels,
+    references: { ...channels, ...references },
   });
   if (!result.success)
     throw new UserError(

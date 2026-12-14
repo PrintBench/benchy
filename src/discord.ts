@@ -290,10 +290,12 @@ function auditMember(name: string, id: string) {
   return { name, value: `<@${id}>\n\`${id}\``, inline: true };
 }
 
+type Greeting = { title: string; description: string };
 function announcement(
   config: Config,
   job: Job,
   githubPingRole?: string,
+  greeting?: Greeting,
 ): Announcement {
   switch (job.kind) {
     case "release": {
@@ -383,14 +385,15 @@ function announcement(
         users: [job.member],
         embed: new EmbedBuilder()
           .setColor(embedColors.printBench)
-          .setTitle("Getting started with PrintBench")
+          .setTitle(greeting?.title ?? "Getting started with PrintBench")
           .setDescription(
-            "Ask technical questions in Support. Use `/info` for downloads and documentation.",
+            greeting?.description ??
+              `Start in <#${config.rules}>. Ask technical questions in <#${config.support}>. Use \`/info\` for downloads and documentation.`,
           ),
         components: [
           linkButtons(
             [
-              "Server rules",
+              "Welcome and rules",
               `https://discord.com/channels/${config.guild}/${config.rules}`,
             ],
             [
@@ -511,7 +514,12 @@ function recoverDelivery(
   );
 }
 
-export async function drainJobs(guild: Guild, config: Config, store: Store) {
+export async function drainJobs(
+  guild: Guild,
+  config: Config,
+  store: Store,
+  greeting?: () => Greeting | undefined,
+) {
   for (const row of store.nextJobs()) {
     const { job } = row;
     try {
@@ -629,7 +637,12 @@ export async function drainJobs(guild: Guild, config: Config, store: Store) {
         }
       }
       const { embed, components, content, roles, flags, users, reply } =
-        announcement(config, job, githubPingRole);
+        announcement(
+          config,
+          job,
+          githubPingRole,
+          job.kind === "welcome" ? greeting?.() : undefined,
+        );
       store.startJob(row.id);
       const posted = await channel.send({
         content,

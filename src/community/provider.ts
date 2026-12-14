@@ -1,3 +1,4 @@
+import { parseWelcome, type Welcome } from "./welcome.js";
 import { UserError, discordStatus } from "../discord.js";
 import { log } from "../log.js";
 import {
@@ -144,7 +145,8 @@ export async function sync(api: GitHub, db: CommunityStore, c: Settings) {
   if (
     tree.sha === previous.revision &&
     config === previous.config &&
-    (!weekly || db.hasFile("assets/" + weekly))
+    (!weekly || db.hasFile("assets/" + weekly)) &&
+    (!previous.welcome || db.hasFile("assets/" + previous.welcome.asset))
   ) {
     const snapshot = { ...previous, synced: Date.now() };
     db.refresh(snapshot, previous.synced);
@@ -240,6 +242,21 @@ export async function sync(api: GitHub, db: CommunityStore, c: Settings) {
   }
   const needed = new Set([...posts.values()].map((p) => p.asset));
   if (weekly) needed.add(weekly);
+  let welcome: Welcome | undefined;
+  const guide = entries.find((e) => e.path === "welcome.json");
+  if (guide) {
+    const data = await download(guide, 65536);
+    if (data)
+      try {
+        welcome = parseWelcome(data.toString(), c);
+        needed.add(welcome.asset);
+      } catch (error) {
+        errors.push(
+          "welcome.json: " +
+            (error instanceof UserError ? error.message : "Invalid JSON"),
+        );
+      }
+  }
   for (const name of needed) {
     if (!name) continue;
     const path = "assets/" + name;
@@ -250,6 +267,7 @@ export async function sync(api: GitHub, db: CommunityStore, c: Settings) {
       );
     const bytes = entry && (await download(entry, 10 * 1024 * 1024));
     if (!bytes || !validImage(name, bytes)) {
+      if (welcome?.asset === name) welcome = undefined;
       if (bytes) {
         files.pop();
         errors.push(path + ": invalid image data for this file type");
@@ -260,6 +278,7 @@ export async function sync(api: GitHub, db: CommunityStore, c: Settings) {
   }
   const snapshot = {
     posts: [...posts.values()],
+    welcome,
     revision: tree.sha,
     errors,
     config,

@@ -25,6 +25,7 @@ export type Row = {
 };
 export type Item = { post: Post; row?: Row; at: number };
 export type Snapshot = {
+  welcome?: import("./welcome.js").Welcome;
   posts: Post[];
   errors: string[];
   revision: string;
