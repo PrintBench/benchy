@@ -1,3 +1,4 @@
+import { maintainWelcome } from "./welcome.js";
 import { Roadmap } from "./roadmap.js";
 import type { Guild } from "discord.js";
 import { discordStatus, UserError } from "../discord.js";
@@ -43,11 +44,28 @@ export class Engine {
       })
       .finally(() => (this.syncing = undefined)));
   }
+  private maintaining?: Promise<void>;
+  greeting() {
+    const snapshot = this.db.snapshot();
+    if (snapshot.config === hash(JSON.stringify(this.c)))
+      return snapshot.welcome?.greeting;
+  }
+  async syncAndMaintain(guild: Guild) {
+    const result = await this.sync();
+    if (this.maintaining) await this.maintaining;
+    await (this.maintaining ??= maintainWelcome(guild, this.db, this.c).finally(
+      () => (this.maintaining = undefined),
+    ));
+    return result;
+  }
   async validate(guild: Guild) {
     const errors = [...this.db.snapshot().errors];
     if (this.c.roadmap.enabled && this.db.read("roadmapError", ""))
       errors.push(this.db.read("roadmapError", ""));
-    for (const [name, id] of Object.entries(this.c.channels)) {
+    const channels = { ...this.c.channels };
+    if (this.db.snapshot().welcome)
+      channels["welcome-and-rules"] = this.c.references["welcome-and-rules"];
+    for (const [name, id] of Object.entries(channels)) {
       try {
         await destination(guild, id);
       } catch (error) {

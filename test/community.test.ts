@@ -1046,3 +1046,99 @@ test("series delivery recovery uses the header link and still recognises legacy 
     assert.equal(db.row("a")?.message, "original");
   }
 });
+
+test("welcome sync maintains one message with linked embeds and one schedule image", async (t) => {
+  const c = settings('{"enabled":true}', { general: role }, undefined, {
+    "welcome-and-rules": channel,
+  });
+  const copy = {
+    greeting: { title: "Welcome", description: "Start in #welcome-and-rules" },
+    embeds: [
+      { title: "Welcome", description: "Visit #general." },
+      { title: "Schedule", description: "Seven days" },
+    ],
+    asset: "weekly-schedule.png",
+  };
+  const path = "assets/" + copy.asset;
+  const { store, engine, db, repo } = await setup(c, {
+    "welcome.json": JSON.stringify(copy),
+    [path]: png,
+  });
+  t.after(() => store.close());
+  let sends = 0,
+    edits = 0;
+  const message = {
+    id: "one",
+    author: { id: "bot" },
+    embeds: [] as APIEmbed[],
+    edit: async (body: MessageCreateOptions & { attachments: unknown[] }) => {
+      edits++;
+      assert.deepEqual(body.attachments, []);
+      message.embeds = body.embeds as APIEmbed[];
+      return message;
+    },
+  };
+  let deleted = false;
+  const { guild, messages } = discord((body) => {
+    sends++;
+    assert.deepEqual(body.allowedMentions?.parse, []);
+    assert.equal(body.files?.length, 1);
+    message.embeds = body.embeds as APIEmbed[];
+    messages.set(message.id, message);
+    return message;
+  });
+  const dest = await guild.channels.fetch(channel);
+  assert.ok(dest?.type === ChannelType.GuildText);
+  Object.assign(dest.messages, {
+    fetch: async (query: { message?: string }) => {
+      if (!query.message) return messages;
+      if (deleted) throw Object.assign(Error(), { code: 10008 });
+      return message;
+    },
+  });
+  Object.assign(guild.channels, { fetch: async () => dest });
+  assert.equal(db.items().length, 0);
+  assert.equal(engine.greeting()?.description, `Start in <#${channel}>`);
+  db.write("paused", true);
+  await engine.syncAndMaintain(guild);
+  assert.equal(sends, 0);
+  db.write("paused", false);
+  await engine.syncAndMaintain(guild);
+  assert.equal(message.embeds[0].description, `Visit <#${role}>.`);
+  assert.equal(
+    message.embeds[1].image?.url,
+    "attachment://weekly-schedule.png",
+  );
+  await engine.syncAndMaintain(guild);
+  assert.equal(edits, 0);
+  copy.embeds[0].description = "New copy";
+  repo.data["welcome.json"] = JSON.stringify(copy);
+  await engine.syncAndMaintain(guild);
+  assert.equal(message.embeds[0].description, "New copy");
+  assert.equal(edits, 1);
+  repo.data[path] = Buffer.concat([
+    png.subarray(0, 40),
+    Buffer.from([0]),
+    png.subarray(40),
+  ]);
+  await engine.syncAndMaintain(guild);
+  assert.equal(edits, 2);
+  assert.equal(sends, 1);
+  deleted = true;
+  messages.clear();
+  await engine.syncAndMaintain(guild);
+  assert.equal(sends, 2);
+  delete repo.data[path];
+  assert.match(
+    (await engine.syncAndMaintain(guild)).errors.join(" "),
+    /not found/,
+  );
+  copy.embeds[0].description = "Try #missing";
+  repo.data["welcome.json"] = JSON.stringify(copy);
+  assert.match(
+    (await engine.syncAndMaintain(guild)).errors.join(" "),
+    /Unmapped channel missing/,
+  );
+  assert.equal(sends, 2);
+  assert.equal(edits, 2);
+});
