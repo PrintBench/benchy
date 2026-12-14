@@ -887,3 +887,162 @@ test("digest preview without repository sync omits the image and requests only a
   assert.equal(body.files, undefined);
   assert.equal((body.embeds?.[0] as APIEmbed).image, undefined);
 });
+
+test("all built-in series use their own inline banner and branded embed", async () => {
+  const banners = {
+    development: "development-monday.png",
+    tips: "tuesday-tips.png",
+    spotlight: "printbench-spotlight.png",
+    labs: "labs.png",
+    filament: "filament-friday.png",
+    showcase: "showcase-saturday.png",
+    weekly: "weekly.png",
+    installation: "installation-tips.png",
+  };
+  const files: Record<string, string | Buffer> = {};
+  for (const [id, name] of Object.entries(banners)) {
+    files["content/" + id + ".md"] = md(
+      id,
+      "day: 0\nseries: " + id + "\ntitle: Topic",
+      "Markdown **body**",
+    );
+    files["assets/" + name] = png;
+  }
+  const c = config({ series: {} });
+  const { db, engine } = await setup(c, files);
+  assert.deepEqual(db.snapshot().errors, []);
+  assert.equal(db.items().length, 8);
+  for (const { post } of db.items()) {
+    const banner = banners[post.id as keyof typeof banners];
+    const preview = payload(post, c, db);
+    const embed = preview.embeds?.[0] as APIEmbed;
+    assert.ok(embed.author?.icon_url);
+    assert.ok(embed.author.name.includes(c.series[post.id].name));
+    assert.equal(embed.color, c.series[post.id].color);
+    assert.equal(embed.title, "Topic");
+    assert.equal(embed.description, "Markdown **body**");
+    assert.equal(embed.image?.url, "attachment://" + banner);
+    assert.deepEqual(preview.files, [{ attachment: png, name: banner }]);
+    let sent: MessageCreateOptions | undefined;
+    await engine.send(
+      discord((body) => {
+        sent = body;
+        return { id: post.id };
+      }).guild,
+      post,
+      "publish",
+    );
+    assert.deepEqual(sent, preview);
+  }
+});
+
+test("starter headings become series labels or titles and Spotlight follows the renamed banner", async () => {
+  const c = config({
+    channels: {
+      "feature-spotlight": channel,
+      "print-talk": channel,
+      "install-help": channel,
+    },
+  });
+  const { db, engine, repo } = await setup(c, {
+    "content/002.md": md("002", "day: 1", "**Tuesday Tips**\n\nA tip.").replace(
+      "general",
+      "print-talk",
+    ),
+    "content/003.md": md(
+      "003",
+      "day: 2\nasset: spotlight.png",
+      "**Your library, your storage**\n\nA feature.",
+    ).replace("general", "feature-spotlight"),
+    "content/013.md": md(
+      "013",
+      "day: 24",
+      "**Backup reminder**\n\nA reminder.",
+    ).replace("general", "install-help"),
+    "assets/tuesday-tips.png": png,
+    "assets/printbench-spotlight.png": png,
+    "assets/installation-tips.png": png,
+  });
+  assert.deepEqual(db.snapshot().errors, []);
+  assert.deepEqual(
+    db.items().map(({ post: p }) => [p.series, p.title, p.body, p.asset]),
+    [
+      ["tips", undefined, "A tip.", "tuesday-tips.png"],
+      [
+        "spotlight",
+        "Your library, your storage",
+        "A feature.",
+        "printbench-spotlight.png",
+      ],
+      [
+        "installation",
+        "Backup reminder",
+        "A reminder.",
+        "installation-tips.png",
+      ],
+    ],
+  );
+  repo.data["assets/spotlight.png"] = png;
+  await engine.sync();
+  assert.equal(db.items()[1].post.asset, "spotlight.png");
+});
+
+test("series retain explicit message format, image overrides and unrelated body headings", () => {
+  const c = config();
+  const plain = parsePost(
+    md(
+      "a",
+      "day: 0\nseries: tips\nformat: message\nasset: null",
+      "**Tuesday Tips**\n\nBody",
+    ),
+    c,
+    "2026-12-14",
+  );
+  assert.equal(plain.asset, undefined);
+  assert.equal(
+    format(plain, c, guildId).content?.match(/Tuesday Tips/g)?.length,
+    1,
+  );
+  const custom = parsePost(
+    md(
+      "b",
+      "day: 0\nseries: tips\ntitle: Topic\nasset: custom.png",
+      "**Another heading**\n\nBody",
+    ),
+    c,
+    "2026-12-14",
+  );
+  assert.equal(custom.asset, "custom.png");
+  assert.equal(custom.body, "**Another heading**\n\nBody");
+  assert.equal(parsePost(md(), c, "2026-12-14").format, "message");
+});
+
+test("series delivery recovery uses the header link and still recognises legacy footer markers", async () => {
+  for (const legacy of [false, true]) {
+    const c = config({ series: { tips: { footer: "PrintBench Community" } } });
+    const { db, engine } = await setup(c, {
+      "content/a.md": md("a", "day: 0\nseries: tips"),
+      "assets/tuesday-tips.png": png,
+    });
+    const { guild, messages } = discord((opts) => {
+      const embed = opts.embeds?.[0] as APIEmbed;
+      assert.equal(embed.footer?.text, "PrintBench Community");
+      assert.equal(
+        embed.author?.url,
+        "https://printbench.app/#benchy-" + opts.nonce,
+      );
+      const delivered = legacy
+        ? { footer: { text: "PrintBench Community · Benchy • " + opts.nonce } }
+        : embed;
+      messages.set("original", {
+        id: "original",
+        author: { id: "bot" },
+        content: "",
+        embeds: [delivered],
+      });
+      throw new Error("timeout");
+    });
+    await engine.tick(guild);
+    assert.equal(db.row("a")?.message, "original");
+  }
+});

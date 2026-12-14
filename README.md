@@ -202,7 +202,7 @@ Use `COMMUNITY_SERIES_<ID>_<FIELD>` to change one setting at a time. All eight b
 ```dotenv
 COMMUNITY_SERIES_SPOTLIGHT_NAME=PrintBench Spotlight
 COMMUNITY_SERIES_SPOTLIGHT_CHANNEL=feature-spotlight
-COMMUNITY_SERIES_SPOTLIGHT_ASSET=spotlight.png
+COMMUNITY_SERIES_SPOTLIGHT_ASSET=printbench-spotlight.png
 COMMUNITY_SERIES_SPOTLIGHT_COLOR=2867100
 COMMUNITY_SERIES_SPOTLIGHT_EMOJI=🔎
 COMMUNITY_SERIES_SPOTLIGHT_FOOTER=PrintBench
@@ -211,6 +211,23 @@ COMMUNITY_SERIES_SPOTLIGHT_TIME=12:00
 ```
 
 Use `ASSET=none` to remove an inherited image. New series need at least a name and channel. For example, `COMMUNITY_SERIES_WORKSHOP_NOTES_NAME` and `COMMUNITY_SERIES_WORKSHOP_NOTES_CHANNEL` define `workshop-notes`. In Compose, add custom series variables to the service's `environment` section so they reach the container.
+
+### Series banners
+
+Place each banner in `assets/` on the configured branch of the community repository. Benchy uses the same rich embed for private previews and channel posts. The series name and PrintBench logo sit above the post title and Markdown, with the banner displayed at full width below. Each series has its own accent colour.
+
+| Series ID      | Default banner             |
+| -------------- | -------------------------- |
+| `development`  | `development-monday.png`   |
+| `tips`         | `tuesday-tips.png`         |
+| `spotlight`    | `printbench-spotlight.png` |
+| `labs`         | `labs.png`                 |
+| `filament`     | `filament-friday.png`      |
+| `showcase`     | `showcase-saturday.png`    |
+| `weekly`       | `weekly.png`               |
+| `installation` | `installation-tips.png`    |
+
+Set `series` explicitly on new posts. Benchy also recognises the original campaign's bold headings and banner filenames. A leading bold series label is removed from the body, and a distinct heading becomes the embed title when no title is specified. Spotlight accepts the original `spotlight.png` as well as the new filename, preferring the requested file when both exist. Run `/community sync` and `/community preview` after updating banners. Existing published IDs stay published.
 
 ### Authoring
 
@@ -237,7 +254,7 @@ PrintBench supports S3-compatible object storage.
 - Quote IDs, especially numeric ones. IDs remain unique across files, campaigns and edits within the guild. Reusing a published ID never creates a second delivery. Invalid files and collisions appear in validation results.
 - Specify exactly one of `day` or `publish_at`. Day zero is the local campaign start date. If omitted from configuration, the start date comes from `schedule.json`'s `start_date`. The bot's local publication time takes precedence over the starter's legacy `time_utc`. Calendar days follow daylight saving changes. For local times that are missing or ambiguous, use an explicit timestamp instead. Both `publish_at` and optional `expires_at` require an ISO timestamp with an offset, such as `2027-03-28T12:00:00+01:00`.
 - Use a mapped `channel`, or `channel: default` to inherit a series destination. Series posts default to `embed`, others to `message`. Built-in series are `development`, `tips`, `spotlight`, `labs`, `filament`, `showcase`, `weekly` and `installation`. Use the [series overrides](#series-overrides) to customise them or add more. Series accept name, channel, asset, decimal RGB color, emoji, footer, enabled and local time. Absolute dates take precedence over series times.
-- Spotlight, Labs and Weekly use `spotlight.png`, `labs.png` and `weekly.png`. Override with `asset: example.png` or suppress with `asset: null`. Use simple filenames with letters, numbers, underscores or hyphens. PNG, JPEG and WebP files have a 10 MiB limit. Markdown files have a 64 KiB limit. Allow room for branding and the delivery marker within 2,000 message characters or 4,096 embed description characters. Oversized posts fail validation.
+- Override a series banner with `asset: example.png` or suppress with `asset: null`. Use simple filenames with letters, numbers, underscores or hyphens. PNG, JPEG and WebP files have a 10 MiB limit. Markdown files have a 64 KiB limit. Allow room for branding and the delivery marker within 2,000 message characters or 4,096 embed description characters. Oversized posts fail validation.
 - All pings are suppressed unless the file explicitly specifies a quoted `mention_role` ID in `COMMUNITY_MENTION_ROLES` and Benchy can mention that role. Keep repository write access limited to trusted editors.
 - Automatic delivery takes the oldest due post first, breaking ties by descending priority and then ID. Limits use the configured local day and elapsed minutes. Skipped, disabled and expired posts stay out of automatic delivery. Manual publishing can send early and ignores automatic quotas. It still checks enabled state, expiry, permissions and delivery history.
 

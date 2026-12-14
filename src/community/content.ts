@@ -21,23 +21,55 @@ const seriesSchema = z.strictObject({
   time: clock.optional(),
 });
 const defaults: Record<string, z.input<typeof seriesSchema>> = {
-  development: { name: "Development Monday", channel: "dev-updates" },
-  tips: { name: "Tuesday Tips", channel: "print-talk" },
+  development: {
+    name: "Development Monday",
+    channel: "dev-updates",
+    asset: "development-monday.png",
+    color: 0x00d7f5,
+  },
+  tips: {
+    name: "Tuesday Tips",
+    channel: "print-talk",
+    asset: "tuesday-tips.png",
+    color: 0xffa600,
+  },
   spotlight: {
     name: "PrintBench Spotlight",
     channel: "feature-spotlight",
-    asset: "spotlight.png",
+    asset: "printbench-spotlight.png",
+    color: 0xcb43ff,
   },
-  labs: { name: "PrintBench Labs", channel: "dev-updates", asset: "labs.png" },
-  filament: { name: "Filament Friday", channel: "print-talk" },
-  showcase: { name: "Showcase Saturday", channel: "show-your-prints" },
+  labs: {
+    name: "PrintBench Labs",
+    channel: "dev-updates",
+    asset: "labs.png",
+    color: 0x904cff,
+  },
+  filament: {
+    name: "Filament Friday",
+    channel: "print-talk",
+    asset: "filament-friday.png",
+    color: 0xff427e,
+  },
+  showcase: {
+    name: "Showcase Saturday",
+    channel: "show-your-prints",
+    asset: "showcase-saturday.png",
+    color: 0x24e3a2,
+  },
   weekly: {
     name: "The PrintBench Weekly",
     channel: "general",
     asset: "weekly.png",
+    color: 0x20c9ff,
     emoji: "📰",
   },
-  installation: { name: "Installation Tips", channel: "install-help" },
+  installation: {
+    name: "Installation Tips",
+    channel: "install-help",
+    asset: "installation-tips.png",
+    color: 0x2bbf9c,
+  },
 };
 const positive = z.int().positive().max(20000);
 const strings = z.array(z.string()).default([]);
@@ -253,6 +285,22 @@ export type Post = {
 export function hash(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
+// The original campaign used banner filenames and bold headings before
+// series IDs existed. Explicit frontmatter always takes precedence.
+function starterSeries(m: z.output<typeof metadata>, heading?: string) {
+  if (m.asset === "weekly.png") return "weekly";
+  if (m.format === "message") return;
+  if (m.asset === "spotlight.png") return "spotlight";
+  for (const [id, brand] of Object.entries(defaults)) {
+    if (m.asset && m.asset === brand.asset) return id;
+    if (heading === brand.name && m.channel === brand.channel) return id;
+  }
+  if (
+    m.channel === "install-help" &&
+    (heading === "Installation tip" || heading === "Backup reminder")
+  )
+    return "installation";
+}
 export function parsePost(source: string, c: Settings, start?: string): Post {
   const match = /^---\n([\s\S]*?)\n---[ \t]*\n([\s\S]*)$/.exec(
     source.replaceAll("\r\n", "\n"),
@@ -276,10 +324,25 @@ export function parsePost(source: string, c: Settings, start?: string): Post {
   const m = result.data;
   if ((m.day === undefined) === (m.publish_at === undefined))
     throw new UserError("Specify exactly one of day or publish_at");
-  const series = m.series ?? (m.asset === "weekly.png" ? "weekly" : undefined);
+  let body = match[2].trim();
+  const heading = /^\*\*([^*\n]+)\*\*[ \t]*\n+/.exec(body);
+  const series = m.series ?? starterSeries(m, heading?.[1]);
+  let title = m.title;
   const brand = series ? c.series[series] : undefined;
   if (series && !Object.hasOwn(c.series, series))
     throw new UserError("Unknown series");
+  if (series && brand && heading) {
+    const text = heading[1].trim();
+    const label = text === brand.name || text === defaults[series]?.name;
+    if (
+      label ||
+      text === title ||
+      (m.format !== "message" && !title && text.length <= 256)
+    ) {
+      if (!label) title = text;
+      body = body.slice(heading[0].length).trim();
+    }
+  }
   const channel = m.channel === "default" && brand ? brand.channel : m.channel;
   if (!Object.hasOwn(c.channels, channel))
     throw new UserError("Unmapped channel " + channel);
@@ -303,7 +366,7 @@ export function parsePost(source: string, c: Settings, start?: string): Post {
     throw new UserError("Expiry must follow publication");
   return {
     id: m.id,
-    title: m.title,
+    title,
     series,
     channel,
     at,
@@ -316,7 +379,7 @@ export function parsePost(source: string, c: Settings, start?: string): Post {
     priority: m.priority,
     format: m.format ?? (series ? "embed" : "message"),
     role: m.mention_role,
-    body: match[2].trim(),
+    body,
     hash: hash(source),
   };
 }

@@ -219,12 +219,31 @@ export async function sync(api: GitHub, db: CommunityStore, c: Settings) {
       );
     }
   }
+  // The starter posts and older deployments use the original Spotlight filename.
+  const assets = new Map(
+    entries.filter((e) => e.path.startsWith("assets/")).map((e) => [e.path, e]),
+  );
+  for (const post of posts.values()) {
+    if (
+      post.series !== "spotlight" ||
+      !post.asset ||
+      assets.has("assets/" + post.asset)
+    )
+      continue;
+    const alternate =
+      post.asset === "spotlight.png"
+        ? "printbench-spotlight.png"
+        : post.asset === "printbench-spotlight.png"
+          ? "spotlight.png"
+          : undefined;
+    if (alternate && assets.has("assets/" + alternate)) post.asset = alternate;
+  }
   const needed = new Set([...posts.values()].map((p) => p.asset));
   if (weekly) needed.add(weekly);
   for (const name of needed) {
     if (!name) continue;
     const path = "assets/" + name;
-    const entry = entries.find((e) => e.path === path);
+    const entry = assets.get(path);
     if (!entry)
       errors.push(
         path + ": not found in " + r.owner + "/" + r.name + " on " + r.branch,

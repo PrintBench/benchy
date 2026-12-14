@@ -11,6 +11,8 @@ import {
   textChannel,
   UserError,
 } from "../discord.js";
+import { project } from "../config.js";
+import { printBenchLogo } from "../embeds.js";
 import { errorDetails, log } from "../log.js";
 import { weeklyAsset, type Post, type Settings } from "./content.js";
 import type { CommunityStore, Row } from "./store.js";
@@ -36,6 +38,11 @@ export async function destination(guild: Guild, id: string) {
 }
 function identity(guild: string, id: string) {
   return deliveryIdentity("community:" + guild + ":" + id);
+}
+// Keep the recovery marker in the clickable series header so the footer
+// can be reserved for editorial text. Older messages use the footer marker.
+function seriesUrl(nonce: string) {
+  return project.website + "#benchy-" + nonce;
 }
 export function format(
   post: Post,
@@ -90,10 +97,14 @@ export function format(
         description: post.body,
         url: post.url,
         color: post.color ?? brand?.color,
-        author: heading ? { name: heading } : undefined,
-        footer: {
-          text: [brand?.footer, footer.text].filter(Boolean).join(" · "),
-        },
+        author: heading
+          ? { name: heading, icon_url: printBenchLogo, url: seriesUrl(nonce) }
+          : undefined,
+        footer: brand
+          ? brand.footer
+            ? { text: brand.footer }
+            : undefined
+          : footer,
         image: post.asset ? { url: "attachment://" + post.asset } : undefined,
       },
     ],
@@ -115,7 +126,8 @@ export function payload(post: Post, c: Settings, db: CommunityStore) {
   return message;
 }
 export async function recover(guild: Guild, db: CommunityStore, row: Row) {
-  const marker = identity(guild.id, row.id).footer.text;
+  const { nonce, footer } = identity(guild.id, row.id);
+  const marker = footer.text;
   if (!row.channel) throw new UserError("No recorded destination");
   const channel = await textChannel(guild, row.channel);
   const found = await findRecentMessage(
@@ -124,7 +136,11 @@ export async function recover(guild: Guild, db: CommunityStore, row: Row) {
     (m) =>
       m.author.id === guild.client.user.id &&
       (m.content.endsWith("-# " + marker) ||
-        m.embeds.some((e) => e.footer?.text.endsWith(marker))),
+        m.embeds.some(
+          (e) =>
+            e.author?.url === seriesUrl(nonce) ||
+            e.footer?.text.endsWith(marker),
+        )),
   );
   if (found) {
     db.finish(row.id, row.last, "published", found.id);
