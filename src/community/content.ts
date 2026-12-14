@@ -68,7 +68,7 @@ const defaults: Record<string, z.input<typeof seriesSchema>> = {
     name: "Installation Tips",
     channel: "install-help",
     asset: "installation-tips.png",
-    color: 0x2bbf9c,
+    color: 0x01fbfe,
   },
 };
 const positive = z.int().positive().max(20000);
