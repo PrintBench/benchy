@@ -12,7 +12,7 @@ import {
   UserError,
 } from "../discord.js";
 import { errorDetails, log } from "../log.js";
-import type { Post, Settings } from "./content.js";
+import { weeklyAsset, type Post, type Settings } from "./content.js";
 import type { CommunityStore, Row } from "./store.js";
 
 export function backoff(attempt: number) {
@@ -100,10 +100,16 @@ export function format(
   };
 }
 export function payload(post: Post, c: Settings, db: CommunityStore) {
+  if (post.events) post = { ...post, asset: weeklyAsset(c) };
   const message = format(post, c, db.guild);
   if (post.asset) {
     const file = db.file("assets/" + post.asset);
-    if (!file) throw new UserError("Missing or invalid asset " + post.asset);
+    if (!file)
+      throw new UserError(
+        "The image assets/" +
+          post.asset +
+          " is not cached. Run /community sync and /community validate.",
+      );
     message.files = [{ attachment: Buffer.from(file.data), name: post.asset }];
   }
   return message;

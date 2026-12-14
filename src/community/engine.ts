@@ -1,8 +1,14 @@
 import { Roadmap } from "./roadmap.js";
 import type { Guild } from "discord.js";
-import { UserError } from "../discord.js";
+import { discordStatus, UserError } from "../discord.js";
 import { errorDetails, log } from "../log.js";
-import { hash, localDate, type Post, type Settings } from "./content.js";
+import {
+  hash,
+  localDate,
+  weeklyAsset,
+  type Post,
+  type Settings,
+} from "./content.js";
 import { generate, period } from "./digest.js";
 import { GitHub, GitHubAuthenticationError, sync } from "./provider.js";
 import { backoff, destination, publish, recover } from "./publisher.js";
@@ -52,11 +58,46 @@ export class Engine {
       log("error", "community_validation", { reason });
     return errors;
   }
+  private async ensureDigestAsset(name: string) {
+    const path = "assets/" + name;
+    const { db, c } = this;
+    if (db.hasFile(path) && db.snapshot().config === hash(JSON.stringify(c)))
+      return;
+    const repo = c.repository;
+    const location = repo.owner + "/" + repo.name + " on " + repo.branch;
+    // Share a startup or manual sync already in progress. Only the configured
+    // content repository supplies the image, regardless of the digest sources.
+    const snapshot = await this.sync().catch((error) => {
+      if (discordStatus(error) === 404 || discordStatus(error) === 403)
+        throw new UserError(
+          "GitHub HTTP " +
+            discordStatus(error) +
+            " while syncing " +
+            location +
+            ". Check the branch and COMMUNITY_GITHUB_TOKEN Contents read access to the content repository.",
+        );
+      throw error;
+    });
+    if (!db.hasFile(path))
+      throw new UserError(
+        snapshot.errors.find((reason) => reason.startsWith(path + ":")) ??
+          "Could not cache " +
+            path +
+            " from " +
+            location +
+            ". Run /community validate.",
+      );
+  }
   async digest(now: number, save: boolean) {
     const { id } = period(this.c, now);
     const existing = this.db.read<Post | null>(id, null);
-    if (existing) return existing;
-    const post = await generate(this.api, this.db, this.c, now);
+    const post = existing ?? (await generate(this.api, this.db, this.c, now));
+    if (post) {
+      // Saved digests retain their reporting period but follow current branding.
+      post.asset = weeklyAsset(this.c);
+      if (post.asset) await this.ensureDigestAsset(post.asset);
+    }
+    if (existing) return post;
     if (save) {
       // Another worker may have completed generation while GitHub was responding.
       const cached = this.db.read<Post | null>(id, null);

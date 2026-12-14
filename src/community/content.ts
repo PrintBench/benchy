@@ -116,6 +116,13 @@ const schema = z.strictObject({
     .prefault({}),
 });
 export type Settings = z.output<typeof schema>;
+export function weeklyAsset(c: Settings) {
+  return c.repository.enabled &&
+    c.series.weekly.enabled &&
+    c.digest.repositories
+    ? (c.series.weekly.asset ?? undefined)
+    : undefined;
+}
 export function settings(
   raw: string,
   channelIds: Record<string, string> = {},

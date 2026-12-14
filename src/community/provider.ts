@@ -1,6 +1,12 @@
 import { UserError, discordStatus } from "../discord.js";
 import { log } from "../log.js";
-import { hash, parsePost, type Post, type Settings } from "./content.js";
+import {
+  hash,
+  parsePost,
+  weeklyAsset,
+  type Post,
+  type Settings,
+} from "./content.js";
 import { backoff, format } from "./publisher.js";
 import type { CommunityStore, FileEntry } from "./store.js";
 
@@ -133,7 +139,13 @@ export async function sync(api: GitHub, db: CommunityStore, c: Settings) {
   }>(root + "trees/" + encodeURIComponent(r.branch) + "?recursive=1");
   if (!tree.sha || !Array.isArray(tree.tree) || tree.truncated)
     throw new UserError("Incomplete GitHub tree");
-  if (tree.sha === previous.revision && config === previous.config) {
+  const weekly = weeklyAsset(c);
+  // A matching tree does not guarantee that the local attachment survived.
+  if (
+    tree.sha === previous.revision &&
+    config === previous.config &&
+    (!weekly || db.hasFile("assets/" + weekly))
+  ) {
     const snapshot = { ...previous, synced: Date.now() };
     db.refresh(snapshot, previous.synced);
     log("info", "community_sync", {
@@ -208,15 +220,21 @@ export async function sync(api: GitHub, db: CommunityStore, c: Settings) {
     }
   }
   const needed = new Set([...posts.values()].map((p) => p.asset));
-  if (c.digest.repositories && c.series.weekly.enabled)
-    needed.add(c.series.weekly.asset ?? undefined);
+  if (weekly) needed.add(weekly);
   for (const name of needed) {
     if (!name) continue;
-    const entry = entries.find((e) => e.path === "assets/" + name);
+    const path = "assets/" + name;
+    const entry = entries.find((e) => e.path === path);
+    if (!entry)
+      errors.push(
+        path + ": not found in " + r.owner + "/" + r.name + " on " + r.branch,
+      );
     const bytes = entry && (await download(entry, 10 * 1024 * 1024));
     if (!bytes || !validImage(name, bytes)) {
-      if (bytes) files.pop();
-      errors.push("Missing or invalid image: " + name);
+      if (bytes) {
+        files.pop();
+        errors.push(path + ": invalid image data for this file type");
+      }
       for (const post of posts.values())
         if (post.asset === name) posts.delete(post.id);
     }

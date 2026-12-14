@@ -245,6 +245,8 @@ PrintBench supports S3-compatible object storage.
 
 Automatic generation is opt-in. It disables authored `weekly` posts and recognizes the starter's untagged `weekly.png` post. With a one-post daily limit, Benchy reserves the scheduled weekday until digest time. The latest completed reporting period ends at the configured local weekday and time, exclusive. It starts `COMMUNITY_DIGEST_PERIOD_DAYS` calendar days earlier. Automatic generation starts with the configured campaign date or the first active scheduler day. Manual preview and publication use the latest completed period, including when automatic generation is off.
 
+Weekly graphics come from `assets/weekly.png` in the configured community repository. If the image is missing from the local cache, digest preview and generation refresh it automatically. Use `/community validate` to inspect the configured branch and asset errors. Check that `COMMUNITY_REPOSITORY_ENABLED=true` and the token has Contents read access to that repository. Setting `COMMUNITY_SERIES_WEEKLY_ASSET=none` or disabling repository sync produces a text-only digest embed.
+
 Benchy groups published releases, merged PRs and opened or closed issues. It identifies features, fixes and documentation from PR titles, labels and documentation repository names. It checks prior merged PRs per repository before crediting new contributors. Only linked GitHub activity that fits the single embed is included. Empty periods are skipped by default. Event filters accept `release`, `pull` (all merged PRs), `feature`, `fix`, `docs`, `opened`, `closed` and `contributor`. Period IDs prevent repeat sends and recorded event IDs prevent repeats across overlapping windows.
 
 ### Administration and recovery
