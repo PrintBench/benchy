@@ -101,6 +101,11 @@ export class CommunityStore {
       config: "",
     });
   }
+  hasFile(path: string) {
+    return !!this.db
+      .prepare("SELECT 1 FROM community_files WHERE guild=? AND path=?")
+      .get(this.guild, path);
+  }
   file(path: string) {
     return this.db
       .prepare("SELECT * FROM community_files WHERE guild=? AND path=?")

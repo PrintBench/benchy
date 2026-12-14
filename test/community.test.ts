@@ -747,3 +747,143 @@ test("roadmap and community limits are independent, with both using the same del
     /roadmap channel/,
   );
 });
+
+test("a digest 401 explains the token setting without blocking immediate sync", async () => {
+  const c = config({
+    digest: { enabled: true, repositories: ["PrintBench/app"] },
+  });
+  const { db } = await setup(c);
+  let calls = 0;
+  const api = new GitHub("  private-test-value  ", async (_url, init) => {
+    calls++;
+    assert.equal(
+      new Headers(init?.headers).get("authorization"),
+      "Bearer private-test-value",
+    );
+    if (calls === 1) return new Response("private-test-value", { status: 401 });
+    return Response.json({ sha: "clean", tree: [] });
+  });
+  const engine = new Engine(c, db, api);
+  await assert.rejects(engine.digest(Date.now(), false), (error) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /401.*COMMUNITY_GITHUB_TOKEN/);
+    assert.doesNotMatch(error.message, /private-test-value/);
+    return true;
+  });
+  assert.equal(api.retryAt, 0);
+  assert.equal(api.authenticationFailed, true);
+  await engine.sync();
+  assert.equal(calls, 2);
+  assert.equal(api.authenticationFailed, false);
+});
+
+test("automatic digest authentication failures wait for recovery without consuming attempts", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-13T19:00Z"),
+  });
+  const c = config({
+    digest: { enabled: true, repositories: ["PrintBench/app"] },
+  });
+  const { db } = await setup(c, {});
+  let calls = 0;
+  const api = new GitHub(undefined, async () => {
+    calls++;
+    return new Response(null, { status: 401 });
+  });
+  const engine = new Engine(c, db, api);
+  await engine.tick(discord().guild);
+  assert.match(db.read("digestError", ""), /401.*Set COMMUNITY_GITHUB_TOKEN/);
+  assert.equal(db.read("digestFailure", null), null);
+  t.mock.timers.tick(3600000);
+  await engine.tick(discord().guild);
+  assert.equal(calls, 1);
+  await assert.rejects(engine.sync(), /401.*COMMUNITY_GITHUB_TOKEN/);
+  assert.equal(calls, 2);
+  assert.equal(api.retryAt, 0);
+});
+
+function weeklyConfig(extra: object = {}) {
+  return config({
+    series: {},
+    digest: { repositories: ["PrintBench/app"], skip_empty: false },
+    ...extra,
+  });
+}
+test("digest preview restores a missing weekly image even with an unchanged Git tree", async () => {
+  const c = weeklyConfig();
+  const { db, engine, repo } = await setup(c, { "assets/weekly.png": png });
+  const previous = db.snapshot();
+  db.refresh(previous, previous.synced, []);
+  assert.equal(db.hasFile("assets/weekly.png"), false);
+  const now = Date.now();
+  const id = period(c, now).id;
+  db.write(id, {
+    id,
+    series: "weekly",
+    body: "Weekly report",
+    channel: "general",
+    events: [],
+    format: "embed",
+  });
+  const count = repo.requests.length;
+  const preview = await engine.digest(now, false);
+  assert.ok(preview);
+  const body = payload(preview, c, db);
+  assert.equal(
+    (body.embeds?.[0] as APIEmbed).image?.url,
+    "attachment://weekly.png",
+  );
+  assert.deepEqual(body.files, [{ name: "weekly.png", attachment: png }]);
+  assert.ok(repo.requests.length > count);
+  const after = repo.requests.length;
+  await engine.digest(now, false);
+  assert.equal(repo.requests.length, after);
+});
+test("fresh digest preview waits for a cold cache and explains repository and image failures", async () => {
+  const c = weeklyConfig();
+  const db = new Store(":memory:").community(guildId);
+  const api = new GitHub(undefined, async (url) => {
+    if (String(url).includes("/git/trees/"))
+      return Response.json({ sha: "tree", tree: [] });
+    return Response.json([]);
+  });
+  const engine = new Engine(c, db, api);
+  await assert.rejects(
+    engine.digest(Date.now(), false),
+    /assets\/weekly.png: not found in PrintBench\/printbench-community on main/,
+  );
+  const denied = new GitHub(undefined, async (url) =>
+    String(url).includes("/git/trees/")
+      ? new Response(null, { status: 404 })
+      : Response.json([]),
+  );
+  await assert.rejects(
+    new Engine(c, db, denied).digest(Date.now(), false),
+    /404.*printbench-community.*Contents read/,
+  );
+  const invalid = source({ "assets/weekly.png": "broken" });
+  const now = Date.now();
+  db.write(period(c, now).id, { body: "Weekly", events: [] });
+  await assert.rejects(
+    new Engine(c, db, invalid.api).digest(now, false),
+    /weekly.png: invalid image data/,
+  );
+});
+test("digest preview without repository sync omits the image and requests only activity", async () => {
+  const c = weeklyConfig({ repository: { enabled: false } });
+  const db = new Store(":memory:").community(guildId);
+  const engine = new Engine(
+    c,
+    db,
+    new GitHub(undefined, async (url) => {
+      assert.ok(!String(url).includes("/git/"));
+      return Response.json([]);
+    }),
+  );
+  const preview = await engine.digest(Date.now(), false);
+  assert.ok(preview);
+  const body = payload(preview, c, db);
+  assert.equal(body.files, undefined);
+  assert.equal((body.embeds?.[0] as APIEmbed).image, undefined);
+});
