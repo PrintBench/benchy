@@ -22,8 +22,38 @@ import { releasePoller, webServer } from "./github.js";
 import { errorDetails, log } from "./log.js";
 import { Store } from "./store.js";
 
+import {
+  communityCommand,
+  communityInteraction,
+} from "./community/commands.js";
+import { settings } from "./community/content.js";
+import { Engine, explain } from "./community/engine.js";
+import { GitHub } from "./community/provider.js";
+
 const config = loadConfig();
 const store = new Store(config.dataDirectory);
+function loadCommunity() {
+  if (!config.community) return;
+  try {
+    const c = settings(
+      config.community.raw,
+      config.community.channels,
+      config.community.overrides,
+    );
+    if (c.enabled)
+      return new Engine(
+        c,
+        store.community(config.guild),
+        new GitHub(config.community.token),
+      );
+  } catch (error) {
+    log("error", "community_configuration", {
+      reason: explain(error),
+      ...errorDetails(error),
+    });
+  }
+}
+const community = loadCommunity();
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
   allowedMentions: quiet,
@@ -81,11 +111,36 @@ async function configureDiscord() {
     () =>
       client.rest.put(
         Routes.applicationGuildCommands(applicationId, guild.id),
-        { body: commands },
+        { body: community ? [...commands, communityCommand] : commands },
       ),
   );
   if (shuttingDown) return;
   configuredGuild = guild;
+  if (community) {
+    const refresh = () =>
+      startTask("community_sync", async () => {
+        await community.sync();
+      });
+    const tick = () => {
+      if (guildReady())
+        startTask("community_scheduler", () => community.tick(guild));
+    };
+    startTask("community_start", async () => {
+      try {
+        await community.sync();
+      } finally {
+        tick();
+        await community.validate(guild);
+      }
+    });
+    intervals.push(
+      setInterval(
+        refresh,
+        community.c.repository.sync_interval_minutes * 60000,
+      ),
+      setInterval(tick, community.c.scheduling.check_interval_seconds * 1000),
+    );
+  }
   log("info", "discord_ready", {
     guild: guild.id,
     application: applicationId,
@@ -119,6 +174,18 @@ client.on(Events.GuildMemberUpdate, (previous, current) => {
   if (previous.pending === true && !current.pending) trackJoin(current);
 });
 client.on(Events.InteractionCreate, (interaction) => {
+  if (
+    community &&
+    interaction.guildId === config.guild &&
+    guildReady() &&
+    (interaction.isChatInputCommand() || interaction.isAutocomplete()) &&
+    interaction.commandName === "community"
+  ) {
+    startTask("interaction:" + interaction.id, () =>
+      communityInteraction(interaction, configuredGuild!, community),
+    );
+    return;
+  }
   if (interaction.guildId !== config.guild || !interaction.isRepliable())
     return;
   startTask(`interaction:${interaction.id}`, () =>

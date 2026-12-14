@@ -1,3 +1,4 @@
+import { CommunityStore } from "./community/store.js";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -106,6 +107,10 @@ export class Store {
         discord TEXT PRIMARY KEY, github TEXT NOT NULL UNIQUE
       );
     `);
+  }
+
+  community(guild: string) {
+    return new CommunityStore(this.db, guild, (work) => this.transaction(work));
   }
 
   close() {

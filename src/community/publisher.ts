@@ -1,0 +1,219 @@
+import {
+  PermissionFlagsBits as P,
+  type Guild,
+  type MessageCreateOptions,
+} from "discord.js";
+import {
+  assertBotPermissions,
+  deliveryIdentity,
+  discordStatus,
+  findRecentMessage,
+  textChannel,
+  UserError,
+} from "../discord.js";
+import { errorDetails, log } from "../log.js";
+import type { Post, Settings } from "./content.js";
+import type { CommunityStore, Row } from "./store.js";
+
+export function backoff(attempt: number) {
+  return (
+    Math.min(3600000, 30000 * 2 ** Math.min(attempt, 8)) *
+    (1 + Math.random() * 0.3)
+  );
+}
+export async function destination(guild: Guild, id: string) {
+  if (!id) throw new UserError("Channel not mapped");
+  const channel = await textChannel(guild, id);
+  const bot = guild.members.me ?? (await guild.members.fetchMe());
+  assertBotPermissions(channel, bot, [
+    P.ViewChannel,
+    P.SendMessages,
+    P.EmbedLinks,
+    P.AttachFiles,
+    P.ReadMessageHistory,
+  ]);
+  return channel;
+}
+function identity(guild: string, id: string) {
+  return deliveryIdentity("community:" + guild + ":" + id);
+}
+export function format(
+  post: Post,
+  c: Settings,
+  guild: string,
+): MessageCreateOptions {
+  const brand = post.series ? c.series[post.series] : undefined;
+  const { nonce, footer } = identity(guild, post.id);
+  const heading = brand
+    ? [brand.emoji, brand.name].filter(Boolean).join(" ")
+    : undefined;
+  if (
+    post.role &&
+    (post.role === guild || !c.mention_roles.includes(post.role))
+  )
+    throw new UserError("Role not allowed");
+  const prefix = post.role ? "<@&" + post.role + ">" : "";
+  const common = {
+    nonce,
+    enforceNonce: true,
+    allowedMentions: {
+      parse: [] as never[],
+      roles: post.role ? [post.role] : [],
+      repliedUser: false,
+    },
+  };
+  if (post.format === "message") {
+    const content = [
+      prefix,
+      heading && "**" + heading + "**",
+      post.title && "**" + post.title + "**",
+      post.body,
+      brand?.footer,
+      "-# " + footer.text,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (content.length > 2000)
+      throw new UserError(
+        "Message exceeds 2,000 characters including branding",
+      );
+    return { ...common, content };
+  }
+  if (post.body.length > 4096)
+    throw new UserError("Embed description exceeds 4,096 characters");
+  return {
+    ...common,
+    content: prefix || undefined,
+    embeds: [
+      {
+        title: post.title,
+        description: post.body,
+        url: post.url,
+        color: post.color ?? brand?.color,
+        author: heading ? { name: heading } : undefined,
+        footer: {
+          text: [brand?.footer, footer.text].filter(Boolean).join(" · "),
+        },
+        image: post.asset ? { url: "attachment://" + post.asset } : undefined,
+      },
+    ],
+  };
+}
+export function payload(post: Post, c: Settings, db: CommunityStore) {
+  const message = format(post, c, db.guild);
+  if (post.asset) {
+    const file = db.file("assets/" + post.asset);
+    if (!file) throw new UserError("Missing or invalid asset " + post.asset);
+    message.files = [{ attachment: Buffer.from(file.data), name: post.asset }];
+  }
+  return message;
+}
+export async function recover(guild: Guild, db: CommunityStore, row: Row) {
+  const marker = identity(guild.id, row.id).footer.text;
+  if (!row.channel) throw new UserError("No recorded destination");
+  const channel = await textChannel(guild, row.channel);
+  const found = await findRecentMessage(
+    channel,
+    row.last,
+    (m) =>
+      m.author.id === guild.client.user.id &&
+      (m.content.endsWith("-# " + marker) ||
+        m.embeds.some((e) => e.footer?.text.endsWith(marker))),
+  );
+  if (found) {
+    db.finish(row.id, row.last, "published", found.id);
+    log("info", "community_recovered", { id: row.id, message: found.id });
+  }
+  return !!found;
+}
+export async function publish(
+  guild: Guild,
+  db: CommunityStore,
+  c: Settings,
+  post: Post,
+  mode: "auto" | "publish" | "retry",
+) {
+  const now = Date.now();
+  if (!db.claim(post, c, now, mode)) {
+    log("info", "community_blocked", { id: post.id, mode });
+    throw new UserError(
+      "Already claimed, published, disabled, expired or ineligible. Check queue and history.",
+    );
+  }
+  log("info", "community_attempt", { id: post.id, mode });
+  let sending = false;
+  let message: string;
+  try {
+    const body = payload(post, c, db);
+    const channel = await destination(guild, c.channels[post.channel]);
+    if (post.role) {
+      const role = await guild.roles.fetch(post.role, { force: true });
+      if (
+        !role ||
+        (!role.mentionable &&
+          !channel.permissionsFor(guild.members.me!)?.has(P.MentionEveryone))
+      )
+        throw new UserError("Role unavailable or not mentionable");
+    }
+    // A long permission lookup may outlive a recovery pass or a pause.
+    const claim = db.row(post.id);
+    if (claim?.status !== "publishing" || claim.last !== now)
+      throw new UserError("Delivery claim expired");
+    if (mode === "auto" && db.read("paused", false))
+      throw new UserError("Paused before send");
+    if (Date.now() >= (post.expires ?? Infinity))
+      throw new UserError("Expired before send");
+    sending = true;
+    message = (await channel.send(body)).id;
+  } catch (error) {
+    const status = discordStatus(error);
+    const ambiguous =
+      sending && !(status && status >= 400 && status < 500 && status !== 408);
+    const permanent =
+      error instanceof UserError ||
+      (status && status >= 400 && status < 500 && ![408, 429].includes(status));
+    const row = db.row(post.id)!;
+    const reason =
+      error instanceof UserError
+        ? error.message
+        : ambiguous
+          ? "Discord outcome uncertain"
+          : status
+            ? "Discord HTTP " + status
+            : "Channel lookup failed";
+    const rate = error as {
+      rawError?: { retry_after?: number };
+      retry_after?: number;
+      retryAfter?: number;
+    } | null;
+    const retryAfter = Math.max(
+      Number(rate?.rawError?.retry_after ?? rate?.retry_after) || 0,
+      (Number(rate?.retryAfter) || 0) / 1000,
+    );
+    const retry =
+      permanent || ambiguous
+        ? null
+        : Math.ceil(
+            Date.now() + Math.max(retryAfter * 1000, backoff(row.attempts)),
+          );
+    db.finish(
+      post.id,
+      now,
+      ambiguous ? "uncertain" : "failed",
+      null,
+      reason,
+      retry,
+    );
+    log("error", "community_failed", {
+      id: post.id,
+      reason,
+      retry,
+      ...errorDetails(error),
+    });
+    if (ambiguous && (await recover(guild, db, row))) return;
+    throw new UserError(reason);
+  }
+  // A failed commit leaves the original claim intact for history reconciliation.
+  db.finish(post.id, now, "published", message);
+  log("info", "community_published", { id: post.id, message });
+}

@@ -1,3 +1,5 @@
+import { communityOverrides } from "./community/environment.js";
+
 export const project = {
   website: "https://printbench.app/",
   docs: "https://docs.printbench.app/",
@@ -23,6 +25,29 @@ function conflictingSettings(settings: Record<string, string | string[]>) {
     }
   }
   return [...namesById.values()].filter((names) => names.length > 1);
+}
+
+// Only expose community destinations to repository-authored posts.
+const communityDestinations = [
+  "general",
+  "dev-updates",
+  "feature-spotlight",
+  "print-talk",
+  "show-your-prints",
+  "install-help",
+  "roadmap",
+  "bugs-and-ideas",
+];
+
+function communityChannels(env: NodeJS.ProcessEnv) {
+  const channels: Record<string, string> = {};
+  for (const key of communityDestinations) {
+    const name =
+      "DISCORD_" + key.toUpperCase().replaceAll("-", "_") + "_CHANNEL_ID";
+    const value = env[name]?.trim();
+    if (value) channels[key] = value;
+  }
+  return channels;
 }
 
 export function loadConfig(env = process.env) {
@@ -114,6 +139,14 @@ export function loadConfig(env = process.env) {
     repository,
     webhookSecret,
     port,
+    ...((env.COMMUNITY_CONFIG?.trim() || env.COMMUNITY_ENABLED?.trim()) && {
+      community: {
+        raw: env.COMMUNITY_CONFIG?.trim() || "{}",
+        overrides: communityOverrides(env),
+        channels: communityChannels(env),
+        token: env.COMMUNITY_GITHUB_TOKEN,
+      },
+    }),
     dataDirectory: env.DATA_DIR || "./data",
   };
   const conflicts = [
