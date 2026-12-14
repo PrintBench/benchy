@@ -1,0 +1,200 @@
+import { Roadmap } from "./roadmap.js";
+import type { Guild } from "discord.js";
+import { UserError } from "../discord.js";
+import { errorDetails, log } from "../log.js";
+import { hash, localDate, type Post, type Settings } from "./content.js";
+import { generate, period } from "./digest.js";
+import { GitHub, sync } from "./provider.js";
+import { backoff, destination, publish, recover } from "./publisher.js";
+import { eligible, type CommunityStore } from "./store.js";
+
+export function explain(error: unknown) {
+  return error instanceof UserError
+    ? error.message
+    : "Operation failed. Check Benchy logs and permissions.";
+}
+export class Engine {
+  readonly roadmap: Roadmap;
+  private syncing?: ReturnType<typeof sync>;
+  constructor(
+    readonly c: Settings,
+    readonly db: CommunityStore,
+    readonly api: GitHub,
+    getRoadmap = fetch,
+  ) {
+    this.roadmap = new Roadmap(db, c, getRoadmap);
+    db.initializePause(c.start_paused);
+  }
+  sync() {
+    return (this.syncing ??= sync(this.api, this.db, this.c)
+      .catch((error) => {
+        this.db.write("syncError", explain(error));
+        log("error", "community_sync_failed", {
+          reason: explain(error),
+          ...errorDetails(error),
+        });
+        throw error;
+      })
+      .finally(() => (this.syncing = undefined)));
+  }
+  async validate(guild: Guild) {
+    const errors = [...this.db.snapshot().errors];
+    if (this.c.roadmap.enabled && this.db.read("roadmapError", ""))
+      errors.push(this.db.read("roadmapError", ""));
+    for (const [name, id] of Object.entries(this.c.channels)) {
+      try {
+        await destination(guild, id);
+      } catch (error) {
+        errors.push(name + ": " + explain(error));
+      }
+    }
+    for (const reason of errors)
+      log("error", "community_validation", { reason });
+    return errors;
+  }
+  async digest(now: number, save: boolean) {
+    const { id } = period(this.c, now);
+    const existing = this.db.read<Post | null>(id, null);
+    if (existing) return existing;
+    const post = await generate(this.api, this.db, this.c, now);
+    if (save) {
+      // Another worker may have completed generation while GitHub was responding.
+      const cached = this.db.read<Post | null>(id, null);
+      if (cached) return cached;
+      this.db.write(id, post);
+      this.db.write("digestError", "");
+    }
+    return post;
+  }
+  async send(guild: Guild, post: Post, mode: "auto" | "publish" | "retry") {
+    if (
+      !post.id.startsWith("roadmap:") &&
+      this.db.snapshot().config !== hash(JSON.stringify(this.c))
+    )
+      throw new UserError("Sync this configuration before publishing");
+    return publish(guild, this.db, this.c, post, mode);
+  }
+  async refreshRoadmap(force = false) {
+    if (!this.c.roadmap.enabled) return;
+    this.roadmap.stage();
+    await this.roadmap.refresh(force);
+    return this.roadmap.stage();
+  }
+  async tick(guild: Guild) {
+    const { db, c } = this;
+    const now = Date.now();
+    db.write("tick", now);
+    const rows = db.history();
+    const pending = db
+      .items()
+      .filter(
+        ({ row, post }) =>
+          post.enabled &&
+          (post.expires ?? Infinity) > now &&
+          (!row || row.status === "scheduled"),
+      );
+    log("info", "community_scheduler", {
+      guild: guild.id,
+      pending: pending.length,
+      next: pending[0]?.at,
+      lastSync: db.snapshot().synced,
+      lastPublished: rows.reduce(
+        (latest, r) => Math.max(latest, r.published ?? 0),
+        0,
+      ),
+      uncertain: rows.filter((r) => r.status === "uncertain").length,
+      paused: db.read("paused", false),
+      published: rows.filter((r) => r.status === "published").length,
+      failed: rows.filter((r) => r.status === "failed").length,
+    });
+    for (const row of rows) {
+      if (row.status === "publishing" && row.last <= now - 120000) {
+        db.finish(
+          row.id,
+          row.last,
+          "uncertain",
+          null,
+          "Interrupted during delivery",
+        );
+        await recover(guild, db, row);
+      }
+    }
+    if (c.enabled && c.roadmap.enabled) {
+      try {
+        const post = await this.refreshRoadmap();
+        const item = post && db.items().find((i) => i.post.id === post.id);
+        if (
+          item &&
+          !db.read("paused", false) &&
+          eligible(item, c, Date.now())
+        ) {
+          await this.send(guild, item.post, "auto");
+          this.roadmap.stage();
+        }
+      } catch (error) {
+        log("error", "community_roadmap_delivery", {
+          reason: explain(error),
+          ...errorDetails(error),
+        });
+      }
+    }
+    if (
+      !c.enabled ||
+      db.read("paused", false) ||
+      db.snapshot().config !== hash(JSON.stringify(c))
+    )
+      return;
+    const automatic = c.digest.enabled && c.series.weekly.enabled;
+    let reserve = false;
+    if (automatic) {
+      const window = period(c, now);
+      reserve = window.pending && c.scheduling.max_posts_per_day === 1;
+      const failure = db.read("digestFailure", {
+        id: "",
+        attempts: 0,
+        next: 0,
+      });
+      const first = db.read("firstDay", "");
+      if (!first) db.write("firstDay", localDate(now, c).toString());
+      const start =
+        c.scheduling.start_date ?? (first || localDate(now, c).toString());
+      if (
+        now >= this.api.retryAt &&
+        localDate(window.end, c).toString() >= start &&
+        db.read(window.id, undefined) === undefined &&
+        (failure.id !== window.id ||
+          (failure.next <= now && failure.attempts < c.scheduling.max_attempts))
+      ) {
+        try {
+          await this.digest(now, true);
+        } catch (error) {
+          const attempts =
+            (failure.id === window.id ? failure.attempts : 0) + 1;
+          db.write("digestFailure", {
+            id: window.id,
+            attempts,
+            next: Math.max(this.api.retryAt, Date.now() + backoff(attempts)),
+          });
+          db.write("digestError", explain(error));
+          log("error", "community_digest_failed", {
+            reason: explain(error),
+            ...errorDetails(error),
+          });
+        }
+      }
+    }
+    if (db.limited(c, now)) return;
+    const due = db
+      .items()
+      .filter(
+        (item) =>
+          !item.post.id.startsWith("roadmap:") &&
+          eligible(item, c, now) &&
+          (!item.post.events || automatic),
+      );
+    const digest = due.find((i) => i.post.events);
+    if (!digest && reserve) return;
+    const item = digest ?? due[0];
+    if (item) await this.send(guild, item.post, "auto");
+  }
+}

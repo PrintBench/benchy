@@ -6,6 +6,7 @@ Benchy is the PrintBench Discord bot. It announces releases, posts newly opened 
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `/setup rules`                                | Opens a private Markdown preview and publishes to the configured rules channel.                                      |
 | `/announce [channel]`                         | Previews a Markdown announcement privately before publishing it to a text or announcement channel.                   |
+| [`/community`](#community-publishing)         | Manage scheduled posts and weekly GitHub digests when enabled.                                                       |
 | `/info`                                       | Shares official PrintBench links with the channel.                                                                   |
 | **Apps → Send to Support**                    | Creates an attributed forum post from a selected message and replies with the new link.                              |
 | `/ban member reason`                          | Privately confirms a ban and queues an audit entry after Discord accepts it.                                         |
@@ -122,3 +123,169 @@ Copy `.env.example` to `.env` for local development and use test-server IDs and 
 ## Follow-ups
 
 Support forum guidelines can ask for the PrintBench version, deployment method, steps tried, and redacted logs. Discord's native AutoMod can catch mention spam and alert a private staff channel. [PrintBench support guidance](https://github.com/PrintBench/printbench/blob/main/SUPPORT.md) · [Discord AutoMod](https://support.discord.com/hc/en-us/articles/4421269296535-AutoMod-FAQ)
+
+## Community publishing
+
+Publishing is off by default. Benchy uses the existing Discord connection, task runner and SQLite volume. It reads GitHub over HTTPS and never pushes content or publishing history. The existing release poller and issue and PR webhooks run independently.
+
+### Safe rollout
+
+1. Disable any legacy publishing workflows, cron jobs and webhook scripts in the content repository. Revoke unused webhook URLs. Review previously sent IDs before enabling automatic delivery. Benchy does not import `state/published.json`.
+2. Set `COMMUNITY_GITHUB_TOKEN` in deployment secrets. Use a fine-grained token or GitHub App installation token with read-only Contents access to the community repository. Include read access to Contents, Issues and Pull requests for the digest repositories. Rotate short-lived tokens externally and restart Benchy with the replacement. Public repositories also work anonymously within GitHub's rate limits. Only include repositories whose activity may be shared with the destination audience.
+3. Set `COMMUNITY_ENABLED=true` and configure your destinations and publishing options in the deployment environment or Compose `.env`. Use text or announcement channel IDs from the server identified by `DISCORD_GUILD_ID`. Leave unused variables empty. Give Benchy **View Channel**, **Read Message History**, **Send Messages**, **Embed Links** and **Attach Files** in each destination. It needs no Administrator permission.
+4. Deploy with the existing volume. On first enablement, `COMMUNITY_START_PAUSED=true` allows review before any automatic sends. The saved pause state takes precedence on later restarts. Run `/community validate`, inspect `/community queue`, preview posts and skip any IDs previously sent by another publisher. Run `/community resume confirm:true` when ready. Manual sends are live even while paused.
+
+| Logical destination | Environment variable                   |
+| ------------------- | -------------------------------------- |
+| `general`           | `DISCORD_GENERAL_CHANNEL_ID`           |
+| `dev-updates`       | `DISCORD_DEV_UPDATES_CHANNEL_ID`       |
+| `feature-spotlight` | `DISCORD_FEATURE_SPOTLIGHT_CHANNEL_ID` |
+| `print-talk`        | `DISCORD_PRINT_TALK_CHANNEL_ID`        |
+| `show-your-prints`  | `DISCORD_SHOW_YOUR_PRINTS_CHANNEL_ID`  |
+| `install-help`      | `DISCORD_INSTALL_HELP_CHANNEL_ID`      |
+| `roadmap`           | `DISCORD_ROADMAP_CHANNEL_ID`           |
+| `bugs-and-ideas`    | `DISCORD_BUGS_AND_IDEAS_CHANNEL_ID`    |
+
+Keep logical names like `general` in Markdown and series settings. Publishing remains off until enabled. The following example starts paused and enables the weekly digest. Set the Discord IDs above and supply the GitHub token separately.
+
+```dotenv
+# Publishing
+COMMUNITY_ENABLED=true
+COMMUNITY_START_PAUSED=true
+COMMUNITY_MENTION_ROLES=
+
+# Content repository
+COMMUNITY_REPOSITORY_ENABLED=true
+COMMUNITY_REPOSITORY_OWNER=PrintBench
+COMMUNITY_REPOSITORY_NAME=printbench-community
+COMMUNITY_REPOSITORY_BRANCH=main
+COMMUNITY_REPOSITORY_SYNC_INTERVAL_MINUTES=15
+
+# Scheduling
+COMMUNITY_SCHEDULING_TIMEZONE=Europe/London
+COMMUNITY_SCHEDULING_START_DATE=
+COMMUNITY_SCHEDULING_DEFAULT_PUBLISH_TIME=12:00
+COMMUNITY_SCHEDULING_CHECK_INTERVAL_SECONDS=60
+COMMUNITY_SCHEDULING_MAX_POSTS_PER_DAY=1
+COMMUNITY_SCHEDULING_MIN_INTERVAL_MINUTES=240
+COMMUNITY_SCHEDULING_MAX_ATTEMPTS=3
+
+# Weekly digest
+COMMUNITY_DIGEST_ENABLED=true
+COMMUNITY_DIGEST_CHANNEL=general
+COMMUNITY_DIGEST_DAY=sunday
+COMMUNITY_DIGEST_TIME=18:00
+COMMUNITY_DIGEST_PERIOD_DAYS=7
+COMMUNITY_DIGEST_SKIP_EMPTY=true
+COMMUNITY_DIGEST_REPOSITORIES=PrintBench/printbench
+COMMUNITY_DIGEST_EXCLUDED_REPOSITORIES=
+COMMUNITY_DIGEST_EXCLUDED_AUTHORS=dependabot[bot],github-actions[bot]
+COMMUNITY_DIGEST_EXCLUDED_LABELS=dependencies,housekeeping
+COMMUNITY_DIGEST_EXCLUDED_EVENTS=
+
+# Roadmap RSS
+COMMUNITY_ROADMAP_ENABLED=false
+COMMUNITY_ROADMAP_CHANNEL=roadmap
+COMMUNITY_ROADMAP_BATCH_SIZE=3
+COMMUNITY_ROADMAP_BACKLOG_INTERVAL_MINUTES=1440
+COMMUNITY_ROADMAP_POLL_MINUTES=15
+```
+
+Use `true` or `false` for switches, decimal integers for counts and durations, and comma-separated values for lists. Set a list to `none` to clear it. Leave the start date blank to read it from the content repository. See [.env.example](.env.example) for the environment template.
+
+**Migration.** Existing `COMMUNITY_CONFIG` JSON still works. Each non-empty variable overrides only its corresponding setting. Blank or omitted variables preserve existing values or defaults. Remove the JSON once you have migrated all settings. Restart Benchy after changing environment variables.
+
+#### Series overrides
+
+Use `COMMUNITY_SERIES_<ID>_<FIELD>` to change one setting at a time. All eight built-in series are wired through Compose. For example, to customise Spotlight, set any of these variables.
+
+```dotenv
+COMMUNITY_SERIES_SPOTLIGHT_NAME=PrintBench Spotlight
+COMMUNITY_SERIES_SPOTLIGHT_CHANNEL=feature-spotlight
+COMMUNITY_SERIES_SPOTLIGHT_ASSET=spotlight.png
+COMMUNITY_SERIES_SPOTLIGHT_COLOR=2867100
+COMMUNITY_SERIES_SPOTLIGHT_EMOJI=🔎
+COMMUNITY_SERIES_SPOTLIGHT_FOOTER=PrintBench
+COMMUNITY_SERIES_SPOTLIGHT_ENABLED=true
+COMMUNITY_SERIES_SPOTLIGHT_TIME=12:00
+```
+
+Use `ASSET=none` to remove an inherited image. New series need at least a name and channel. For example, `COMMUNITY_SERIES_WORKSHOP_NOTES_NAME` and `COMMUNITY_SERIES_WORKSHOP_NOTES_CHANNEL` define `workshop-notes`. In Compose, add custom series variables to the service's `environment` section so they reach the container.
+
+### Authoring
+
+Store UTF-8 Markdown in `content/<channel>/*.md` and static images in `assets/`. For example, `content/feature-spotlight/003.md` could contain
+
+```markdown
+---
+id: "spotlight-001"
+title: "Your Library, Your Storage"
+channel: feature-spotlight
+series: spotlight
+day: 2
+format: embed
+enabled: true
+priority: 1
+tags: [storage]
+---
+
+PrintBench supports S3-compatible object storage.
+
+📚 https://docs.printbench.app/deploy/s3
+```
+
+- Quote IDs, especially numeric ones. IDs remain unique across files, campaigns and edits within the guild. Reusing a published ID never creates a second delivery. Invalid files and collisions appear in validation results.
+- Specify exactly one of `day` or `publish_at`. Day zero is the local campaign start date. If omitted from configuration, the start date comes from `schedule.json`'s `start_date`. The bot's local publication time takes precedence over the starter's legacy `time_utc`. Calendar days follow daylight saving changes. For local times that are missing or ambiguous, use an explicit timestamp instead. Both `publish_at` and optional `expires_at` require an ISO timestamp with an offset, such as `2027-03-28T12:00:00+01:00`.
+- Use a mapped `channel`, or `channel: default` to inherit a series destination. Series posts default to `embed`, others to `message`. Built-in series are `development`, `tips`, `spotlight`, `labs`, `filament`, `showcase`, `weekly` and `installation`. Use the [series overrides](#series-overrides) to customise them or add more. Series accept name, channel, asset, decimal RGB color, emoji, footer, enabled and local time. Absolute dates take precedence over series times.
+- Spotlight, Labs and Weekly use `spotlight.png`, `labs.png` and `weekly.png`. Override with `asset: example.png` or suppress with `asset: null`. Use simple filenames with letters, numbers, underscores or hyphens. PNG, JPEG and WebP files have a 10 MiB limit. Markdown files have a 64 KiB limit. Allow room for branding and the delivery marker within 2,000 message characters or 4,096 embed description characters. Oversized posts fail validation.
+- All pings are suppressed unless the file explicitly specifies a quoted `mention_role` ID in `COMMUNITY_MENTION_ROLES` and Benchy can mention that role. Keep repository write access limited to trusted editors.
+- Automatic delivery takes the oldest due post first, breaking ties by descending priority and then ID. Limits use the configured local day and elapsed minutes. Skipped, disabled and expired posts stay out of automatic delivery. Manual publishing can send early and ignores automatic quotas. It still checks enabled state, expiry, permissions and delivery history.
+
+### Weekly reporting
+
+Automatic generation is opt-in. It disables authored `weekly` posts and recognizes the starter's untagged `weekly.png` post. With a one-post daily limit, Benchy reserves the scheduled weekday until digest time. The latest completed reporting period ends at the configured local weekday and time, exclusive. It starts `COMMUNITY_DIGEST_PERIOD_DAYS` calendar days earlier. Automatic generation starts with the configured campaign date or the first active scheduler day. Manual preview and publication use the latest completed period, including when automatic generation is off.
+
+Benchy groups published releases, merged PRs and opened or closed issues. It identifies features, fixes and documentation from PR titles, labels and documentation repository names. It checks prior merged PRs per repository before crediting new contributors. Only linked GitHub activity that fits the single embed is included. Empty periods are skipped by default. Event filters accept `release`, `pull` (all merged PRs), `feature`, `fix`, `docs`, `opened`, `closed` and `contributor`. Period IDs prevent repeat sends and recorded event IDs prevent repeats across overlapping windows.
+
+### Administration and recovery
+
+Commands require **Manage Server** and reply privately. Supply `confirm:true` for actions that change the queue or publish. Content IDs support autocomplete.
+
+| Command under `/community`                 | Use                                                                                          |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `status`, `queue [page]`, `history [page]` | Check scheduler activity, overdue work, delivery IDs and failures.                           |
+| `sync`, `validate [page]`                  | Refresh GitHub content. Validation also checks Discord destinations and permissions.         |
+| `preview id`, `publish id`                 | Check the formatted post and attachment, then send it manually.                              |
+| `skip id`, `reschedule id at`              | Skip an item or set a persistent ISO timestamp override. Rescheduling reopens skipped posts. |
+| `pause`, `resume`                          | Stop or restart automatic publishing while keeping sync active.                              |
+| `retry id`                                 | Retry a failed delivery after correcting its cause and waiting for any rate limit.           |
+| `resolve id [absent]`                      | Search Discord for the original delivery marker.                                             |
+| `digest preview`, `digest publish`         | Generate a private preview or publish the weekly report.                                     |
+
+If a send times out, Benchy looks for its own message marker in the recorded channel. An interrupted claim becomes eligible for reconciliation after two minutes. Unmatched sends stay **uncertain** and block repeat delivery. Run `/community resolve id:… confirm:true` to check again. Only after manually verifying that the message is absent and waiting at least five minutes from the attempt, repeat with `absent:true`, then use `retry`. There is no force-send shortcut.
+
+Check structured `community_*` logs for configuration, validation, sync, scheduler, digest and delivery errors. Check repository access, branch and token expiry for GitHub 401/403/404 errors. Respect the reported retry time for rate limits. An interrupted sync keeps the last complete snapshot. Configuration changes require a successful refresh before publishing. A failed digest generation can be retried with `digest publish` after the cause is fixed. Invalid community configuration leaves the existing bot commands active.
+
+The first enabled startup creates `community_state`, `community_files`, `community_history` and `community_audit` in the existing SQLite database. Times are UTC epoch milliseconds. Keep the volume and its backups private. The cache includes repository content. Run one Compose replica. SQLite claims protect workers sharing the same local database file, and separate volumes have independent histories. Use `npm run check` for offline tests with mocked GitHub and Discord and temporary SQLite databases.
+
+### Roadmap RSS
+
+Benchy can publish the [PrintBench roadmap](https://printbench.app/roadmap/) directly from its [RSS feed](https://printbench.app/roadmap/rss.xml). This is opt-in. For an existing community deployment, set `COMMUNITY_ROADMAP_ENABLED=true` and `DISCORD_ROADMAP_CHANNEL_ID`. Keep your existing channel and repository settings. For a roadmap-only deployment use the example below with your actual channel ID. Disabling the content repository leaves Benchy's release and issue integrations intact.
+
+```dotenv
+COMMUNITY_ENABLED=true
+COMMUNITY_START_PAUSED=true
+DISCORD_ROADMAP_CHANNEL_ID=100000000000000007
+COMMUNITY_REPOSITORY_ENABLED=false
+COMMUNITY_ROADMAP_ENABLED=true
+COMMUNITY_ROADMAP_CHANNEL=roadmap
+COMMUNITY_ROADMAP_BATCH_SIZE=3
+COMMUNITY_ROADMAP_BACKLOG_INTERVAL_MINUTES=1440
+COMMUNITY_ROADMAP_POLL_MINUTES=15
+```
+
+On an existing active deployment, pause before enabling RSS if you want to review the first batch. Run `/community sync`, check `/community status` for the current batch ID and remaining count, then use `/community preview`. Resume to send the first batch on the next scheduler check. The roadmap has its own cadence and does not consume regular post or weekly digest slots.
+
+Each embed contains one to five linked entries with short descriptions. The feed currently lists the newest shipped versions first without publication dates. Benchy reverses that order, or sorts by publication date when every entry has one. After a successful send, the next queued batch waits the configured interval. Once caught up, new entries go out on the next successful poll without waiting to fill a batch. The scheduler checks the poll interval on each tick.
+
+SQLite retains the pending entries and feed identifiers across restarts. An edit with the same GUID stays deduplicated. A status change with a new GUID becomes a new update. Only the current batch appears in the Discord queue. Preview, publish, reschedule, skip, retry and resolve operate on the whole batch. Skipping advances past all its entries. A failed or uncertain batch holds its place until it succeeds or an administrator resolves or skips it. Feed failures appear in status and leave the saved queue intact.

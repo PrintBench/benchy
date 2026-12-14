@@ -19,6 +19,7 @@ import type {
 } from "discord.js";
 import { commandHandlers } from "../src/commands.js";
 import { loadConfig } from "../src/config.js";
+import { settings as communitySettings } from "../src/community/content.js";
 import type { Config } from "../src/config.js";
 import { contributorClaims } from "../src/contributors.js";
 import {
@@ -1472,5 +1473,164 @@ test("Benchy refuses a GitHub feed whose permissions let the other opt-in role v
   assert.deepEqual(
     store.status().failed.map(({ id }) => id),
     [`github:printbench/printbench:issue:11`],
+  );
+});
+
+test("community destinations use individual Discord variables without exposing other channels", () => {
+  const variables = {
+    DISCORD_GENERAL_CHANNEL_ID: "100000000000000001",
+    DISCORD_DEV_UPDATES_CHANNEL_ID: "100000000000000002",
+    DISCORD_FEATURE_SPOTLIGHT_CHANNEL_ID: "100000000000000003",
+    DISCORD_PRINT_TALK_CHANNEL_ID: "100000000000000004",
+    DISCORD_SHOW_YOUR_PRINTS_CHANNEL_ID: "100000000000000005",
+    DISCORD_INSTALL_HELP_CHANNEL_ID: "100000000000000006",
+    DISCORD_ROADMAP_CHANNEL_ID: "100000000000000007",
+    DISCORD_BUGS_AND_IDEAS_CHANNEL_ID: "100000000000000008",
+  };
+  assert.equal(loadConfig({ ...githubEnv, ...variables }).community, undefined);
+  const { community } = loadConfig({
+    ...githubEnv,
+    ...variables,
+    COMMUNITY_CONFIG: '{"enabled":true,"roadmap":{"enabled":true}}',
+  });
+  assert.ok(community);
+  assert.deepEqual(
+    communitySettings(community.raw, community.channels).channels,
+    {
+      general: "100000000000000001",
+      "dev-updates": "100000000000000002",
+      "feature-spotlight": "100000000000000003",
+      "print-talk": "100000000000000004",
+      "show-your-prints": "100000000000000005",
+      "install-help": "100000000000000006",
+      roadmap: "100000000000000007",
+      "bugs-and-ideas": "100000000000000008",
+    },
+  );
+});
+test("community IDs override legacy mappings individually and reject invalid overrides", () => {
+  const { community } = loadConfig({
+    ...githubEnv,
+    COMMUNITY_CONFIG:
+      '{"enabled":true,"channels":{"general":"100000000000000001","roadmap":"100000000000000002"}}',
+    DISCORD_GENERAL_CHANNEL_ID: " 100000000000000003 ",
+    DISCORD_ROADMAP_CHANNEL_ID: "",
+  });
+  assert.ok(community);
+  assert.deepEqual(
+    communitySettings(community.raw, community.channels).channels,
+    { general: "100000000000000003", roadmap: "100000000000000002" },
+  );
+  assert.throws(
+    () => communitySettings(community.raw, { general: "bad" }),
+    /channels.general/,
+  );
+});
+
+function fromCommunityEnvironment(values: NodeJS.ProcessEnv) {
+  const { community } = loadConfig({ ...githubEnv, ...values });
+  assert.ok(community);
+  return communitySettings(
+    community.raw,
+    community.channels,
+    community.overrides,
+  );
+}
+test("an environment-only deployment configures publishing, filters and per-series overrides", () => {
+  const c = fromCommunityEnvironment({
+    COMMUNITY_ENABLED: "true",
+    COMMUNITY_START_PAUSED: "true",
+    COMMUNITY_MENTION_ROLES: "100000000000000001, 100000000000000002",
+    COMMUNITY_REPOSITORY_OWNER: "Org",
+    COMMUNITY_REPOSITORY_NAME: "posts",
+    COMMUNITY_REPOSITORY_BRANCH: "public/main",
+    COMMUNITY_REPOSITORY_SYNC_INTERVAL_MINUTES: "8",
+    COMMUNITY_SCHEDULING_TIMEZONE: "UTC",
+    COMMUNITY_SCHEDULING_START_DATE: "2027-01-01",
+    COMMUNITY_SCHEDULING_DEFAULT_PUBLISH_TIME: "09:30",
+    COMMUNITY_SCHEDULING_MIN_INTERVAL_MINUTES: "0",
+    COMMUNITY_DIGEST_ENABLED: "true",
+    COMMUNITY_DIGEST_REPOSITORIES: "Org/app, Org/docs",
+    COMMUNITY_DIGEST_DAY: "monday",
+    COMMUNITY_DIGEST_SKIP_EMPTY: "false",
+    COMMUNITY_DIGEST_EXCLUDED_AUTHORS: "none",
+    COMMUNITY_DIGEST_EXCLUDED_LABELS: "deps, needs review",
+    DISCORD_GENERAL_CHANNEL_ID: "100000000000000003",
+    DISCORD_ROADMAP_CHANNEL_ID: "100000000000000004",
+    COMMUNITY_ROADMAP_ENABLED: "true",
+    COMMUNITY_ROADMAP_BATCH_SIZE: "4",
+    COMMUNITY_SERIES_SPOTLIGHT_COLOR: "0",
+    COMMUNITY_SERIES_SPOTLIGHT_ASSET: "none",
+    COMMUNITY_SERIES_SPOTLIGHT_ENABLED: "false",
+    COMMUNITY_SERIES_WORKSHOP_NOTES_NAME: "Workshop notes",
+    COMMUNITY_SERIES_WORKSHOP_NOTES_CHANNEL: "general",
+    COMMUNITY_SERIES_WORKSHOP_NOTES_TIME: "15:00",
+  });
+  assert.ok(c.enabled && c.start_paused);
+  assert.deepEqual(c.mention_roles, [
+    "100000000000000001",
+    "100000000000000002",
+  ]);
+  assert.deepEqual(c.repository, {
+    enabled: true,
+    owner: "Org",
+    name: "posts",
+    branch: "public/main",
+    sync_interval_minutes: 8,
+  });
+  assert.equal(c.scheduling.timezone, "UTC");
+  assert.equal(c.scheduling.start_date, "2027-01-01");
+  assert.equal(c.scheduling.default_publish_time, "09:30");
+  assert.equal(c.scheduling.min_interval_minutes, 0);
+  assert.deepEqual(c.digest.repositories, ["Org/app", "Org/docs"]);
+  assert.equal(c.digest.day, "monday");
+  assert.equal(c.digest.skip_empty, false);
+  assert.deepEqual(c.digest.excluded_authors, []);
+  assert.deepEqual(c.digest.excluded_labels, ["deps", "needs review"]);
+  assert.equal(c.roadmap.batch_size, 4);
+  assert.equal(c.series.spotlight.color, 0);
+  assert.equal(c.series.spotlight.asset, null);
+  assert.equal(c.series.spotlight.enabled, false);
+  assert.equal(c.series["workshop-notes"].time, "15:00");
+});
+test("variables take precedence per field and blanks preserve legacy values", () => {
+  const c = fromCommunityEnvironment({
+    COMMUNITY_CONFIG: JSON.stringify({
+      enabled: true,
+      repository: { owner: "Legacy", branch: "old" },
+      series: { weekly: { footer: "Legacy", color: 21 } },
+    }),
+    COMMUNITY_ENABLED: "false",
+    COMMUNITY_REPOSITORY_OWNER: " ",
+    COMMUNITY_REPOSITORY_BRANCH: "new",
+    COMMUNITY_SERIES_WEEKLY_COLOR: "10",
+    COMMUNITY_SERIES_WEEKLY_FOOTER: "",
+  });
+  assert.equal(c.enabled, false);
+  assert.equal(c.repository.owner, "Legacy");
+  assert.equal(c.repository.branch, "new");
+  assert.equal(c.series.weekly.footer, "Legacy");
+  assert.equal(c.series.weekly.color, 10);
+});
+test("invalid community switches and numbers fail validation without leaking values", () => {
+  assert.throws(
+    () => fromCommunityEnvironment({ COMMUNITY_ENABLED: "maybe" }),
+    /Invalid settings: enabled$/,
+  );
+  assert.throws(
+    () =>
+      fromCommunityEnvironment({
+        COMMUNITY_ENABLED: "true",
+        COMMUNITY_ROADMAP_BATCH_SIZE: "2.5",
+      }),
+    /roadmap.batch_size$/,
+  );
+  assert.throws(
+    () =>
+      fromCommunityEnvironment({
+        COMMUNITY_ENABLED: "true",
+        COMMUNITY_SCHEDULING_MAX_ATTEMPTS: "0",
+      }),
+    /scheduling.max_attempts$/,
   );
 });

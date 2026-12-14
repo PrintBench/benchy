@@ -16,7 +16,12 @@
     "maintenance": "node dist/src/maintenance.js"
   },
   "dependencies": {
-    "discord.js": "14.28.1"
+    "@js-temporal/polyfill": "0.5.1",
+    "discord.js": "14.28.1",
+    "entities": "9.0.0",
+    "saxes": "6.0.0",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "24.19.4",

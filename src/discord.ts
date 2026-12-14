@@ -486,7 +486,7 @@ export async function findRecentMessage(
   }
 }
 
-function deliveryIdentity(id: string) {
+export function deliveryIdentity(id: string) {
   const nonce = createHash("sha256")
     .update(id)
     .digest("hex")
