@@ -28,6 +28,7 @@ import {
   communityInteraction,
   communityCommand,
 } from "../src/community/commands.js";
+import { repositoryAnnouncements } from "../src/community/announcements.js";
 
 const guildId = "111111111111111111";
 const channel = "222222222222222222";
@@ -1141,4 +1142,94 @@ test("welcome sync maintains one message with linked embeds and one schedule ima
   );
   assert.equal(sends, 2);
   assert.equal(edits, 2);
+});
+
+test("/announce previews a repository announcement and publishes it once through the community history", async () => {
+  const c = config({ channels: { general: channel, announcements: channel } });
+  const announcement = [
+    "---",
+    'id: "059"',
+    "channel: announcements",
+    'publish_at: "2099-01-01T12:00:00+00:00"',
+    "---",
+    "**PrintBench v0.13.0 is here**",
+    "",
+    "Release notes @everyone",
+  ].join("\n");
+  const { store, db, engine } = await setup(c, {
+    "content/general/001.md": md(),
+    "content/announcements/059.md": announcement,
+  });
+  assert.deepEqual(db.snapshot().errors, []);
+  const sent: MessageCreateOptions[] = [];
+  const { guild } = discord((body) => {
+    sent.push(body);
+    return { id: "444444444444444444" };
+  });
+  const flow = repositoryAnnouncements(engine);
+  const replies: Record<string, unknown>[] = [];
+  const manager = { has: () => true };
+  function slash(post: string | null, id = "500000000000000001") {
+    return {
+      id,
+      guildId,
+      user: { id: "moderator" },
+      member: { permissions: manager },
+      memberPermissions: manager,
+      options: {
+        getChannel: () => null,
+        getString: () => post,
+        getFocused: () => "v0.13",
+      },
+      deferReply: async () => {},
+      editReply: async (body: Record<string, unknown>) => replies.push(body),
+      respond: async (body: unknown) => replies.push({ choices: body }),
+    } as never;
+  }
+  function button(action: string, key: string, user = "moderator") {
+    return {
+      customId: "announce-post:" + action + ":" + key,
+      guild,
+      guildId,
+      user: { id: user },
+      member: { permissions: manager },
+      deferUpdate: async () => {},
+      update: async (body: Record<string, unknown>) => replies.push(body),
+      editReply: async (body: Record<string, unknown>) => replies.push(body),
+    } as never;
+  }
+
+  await flow.autocomplete(slash(null));
+  assert.deepEqual(replies.pop(), {
+    choices: [{ name: "059 · PrintBench v0.13.0 is here", value: "059" }],
+  });
+
+  await flow.preview(slash("059"));
+  const preview = replies.pop() as { content: string; embeds: APIEmbed[] };
+  assert.match(preview.content, /Preview of 059 for <#222222222222222222>/);
+  const [embed] = preview.embeds;
+  assert.equal(embed.title, "PrintBench v0.13.0 is here");
+  assert.equal(embed.description, "Release notes @everyone");
+  assert.equal(embed.author?.name, "PrintBench · Announcement");
+  assert.equal(embed.image, undefined);
+  await assert.rejects(
+    flow.button(button("publish", "500000000000000001", "someone")),
+    /unavailable/,
+  );
+
+  await flow.preview(slash("059", "500000000000000002"));
+  await flow.button(button("publish", "500000000000000002"));
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].allowedMentions?.parse, []);
+  assert.match(String(replies.at(-1)?.content), /Published 059/);
+  assert.equal(db.row("059")?.status, "published");
+  await assert.rejects(
+    flow.preview(slash("059", "500000000000000003")),
+    /already been published/,
+  );
+  await assert.rejects(
+    repositoryAnnouncements().preview(slash("059")),
+    /COMMUNITY_ENABLED/,
+  );
+  store.close();
 });

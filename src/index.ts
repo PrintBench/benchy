@@ -73,7 +73,7 @@ let configuredGuild: Guild | undefined;
 const claims = contributorClaims(config, store, () =>
   guildReady() ? configuredGuild : undefined,
 );
-const handleCommand = commandHandlers(config, store, claims);
+const handleCommand = commandHandlers(config, store, claims, community);
 
 function startTask(name: string, action: () => Promise<unknown>) {
   if (active.has(name) || shuttingDown) return;
@@ -191,6 +191,17 @@ client.on(Events.InteractionCreate, (interaction) => {
   ) {
     startTask("interaction:" + interaction.id, () =>
       communityInteraction(interaction, configuredGuild!, community),
+    );
+    return;
+  }
+  if (
+    interaction.isAutocomplete() &&
+    interaction.commandName === "announce" &&
+    interaction.guildId === config.guild &&
+    guildReady()
+  ) {
+    startTask(`interaction:${interaction.id}`, () =>
+      handleCommand(interaction),
     );
     return;
   }

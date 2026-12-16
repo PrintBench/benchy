@@ -88,8 +88,18 @@ export const announceCommand = new SlashCommandBuilder()
   .addChannelOption((option) =>
     option
       .setName("channel")
-      .setDescription("Where to publish (defaults to this channel)")
+      .setDescription(
+        "Where to publish (defaults to the announcements channel, or this channel)",
+      )
       .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement),
+  )
+  .addStringOption((option) =>
+    option
+      .setName("post")
+      .setDescription(
+        "Publish a post from content/announcements in the community repository",
+      )
+      .setAutocomplete(true),
   );
 
 function cutAt(text: string, max: number, min: number) {
@@ -454,6 +464,7 @@ export function publishingCommands(config: Config, store: Store) {
       } else {
         const channel =
           interaction.options.getChannel("channel")?.id ??
+          config.announcements ??
           interaction.channelId;
         sessions.add(interaction.id, { ...draft, kind, channel });
       }

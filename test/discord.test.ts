@@ -438,7 +438,7 @@ test("Discord setup preserves transient errors for the existing retry loop", asy
 
 function interaction(
   guild: Guild,
-  type: "slash" | "message" | "modal" | "button",
+  type: "slash" | "message" | "modal" | "button" | "autocomplete",
   changes: object,
 ) {
   const output: Response[] = [];
@@ -461,6 +461,7 @@ function interaction(
     isMessageContextMenuCommand: () => type === "message",
     isModalSubmit: () => type === "modal",
     isButton: () => type === "button",
+    isAutocomplete: () => type === "autocomplete",
     deferred: false,
     replied: false,
     async deferReply() {
@@ -988,8 +989,9 @@ function publishingFlow(
   guild: Guild,
   store: Store,
   kind: "rules" | "announcement" = "rules",
+  settings: typeof config = config,
 ) {
-  const handle = commandHandlers(config, store);
+  const handle = commandHandlers(settings, store);
   let next = 1;
   const id = () => String(BigInt(command) + BigInt(100 + next++));
   return {
@@ -997,7 +999,7 @@ function publishingFlow(
       const slash = interaction(guild, "slash", {
         id: id(),
         commandName: kind === "rules" ? "setup" : "announce",
-        options: { getChannel: () => null },
+        options: { getChannel: () => null, getString: () => null },
         ...changes,
       });
       await handle(slash.input);
@@ -1153,7 +1155,7 @@ test("announcements use the shared editor and queue only after their author conf
   assert.match(denied.output[0].content ?? "", /need Manage Server/);
 
   const opened = await flow.open({
-    options: { getChannel: () => ({ id: release }) },
+    options: { getChannel: () => ({ id: release }), getString: () => null },
   });
   const form = (opened.output[0] as unknown as ModalBuilder).toJSON();
   assert.equal(form.title, "Create an announcement");
@@ -1196,6 +1198,18 @@ test("announcements use the shared editor and queue only after their author conf
   assert.equal(embed.color, embedColors.printBench);
   assert.equal(embed.author?.icon_url, printBenchLogo);
   assert.deepEqual(store.readRules(release), { revision: 0, messages: [] });
+});
+
+test("announcements default to the configured announcements channel", async (t) => {
+  const { store, guild } = setup();
+  t.after(() => store.close());
+  const flow = publishingFlow(guild, store, "announcement", {
+    ...config,
+    announcements: release,
+  });
+  const opened = await flow.open();
+  const preview = await flow.preview(opened.input.id, "Hello");
+  assert.equal(preview.output[0].content, `Preview for <#${release}>.`);
 });
 
 test("long announcements recover accepted messages before retrying a failed part", async (t) => {
@@ -1487,6 +1501,7 @@ test("community destinations use individual Discord variables without exposing o
     DISCORD_INSTALL_HELP_CHANNEL_ID: "100000000000000006",
     DISCORD_ROADMAP_CHANNEL_ID: "100000000000000007",
     DISCORD_BUGS_AND_IDEAS_CHANNEL_ID: "100000000000000008",
+    DISCORD_ANNOUNCEMENTS_CHANNEL_ID: "100000000000000009",
   };
   assert.equal(loadConfig({ ...githubEnv, ...variables }).community, undefined);
   const { community } = loadConfig({
@@ -1506,6 +1521,7 @@ test("community destinations use individual Discord variables without exposing o
       "install-help": "100000000000000006",
       roadmap: "100000000000000007",
       "bugs-and-ideas": "100000000000000008",
+      announcements: "100000000000000009",
     },
   );
 });

@@ -4,6 +4,7 @@ import { parseDocument } from "yaml";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { UserError } from "../discord.js";
+import { embedColors } from "../embeds.js";
 
 const key = z.string().regex(/^[a-zA-Z0-9][\w-]{0,63}$/);
 const snowflake = z.string().regex(/^\d{17,20}$/);
@@ -71,6 +72,13 @@ const defaults: Record<string, z.input<typeof seriesSchema>> = {
     channel: "install-help",
     asset: "installation-tips.png",
     color: 0x01fbfe,
+  },
+  // Matches the branding of announcements written with /announce.
+  announcement: {
+    name: "PrintBench · Announcement",
+    channel: "announcements",
+    asset: null,
+    color: embedColors.printBench,
   },
 };
 const positive = z.int().positive().max(20000);
@@ -295,6 +303,7 @@ export function hash(value: string) {
 function starterSeries(m: z.output<typeof metadata>, heading?: string) {
   if (m.asset === "weekly.png") return "weekly";
   if (m.format === "message") return;
+  if (m.channel === "announcements") return "announcement";
   if (m.asset === "spotlight.png") return "spotlight";
   for (const [id, brand] of Object.entries(defaults)) {
     if (m.asset && m.asset === brand.asset) return id;
