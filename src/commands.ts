@@ -52,6 +52,11 @@ import {
   setupCommand,
 } from "./publishing.js";
 import type { Ban, Store } from "./store.js";
+import {
+  announcementPrefix,
+  repositoryAnnouncements,
+} from "./community/announcements.js";
+import type { Engine } from "./community/engine.js";
 
 const {
   Administrator,
@@ -340,11 +345,13 @@ export function commandHandlers(
   config: Config,
   store: Store,
   claims?: ReturnType<typeof contributorClaims>,
+  community?: Engine,
 ) {
   const selections = new Actions<Selected>();
   const confirmations = new Actions<PendingAction>();
   const creatingSupport = new Set<string>();
   const publisher = publishingCommands(config, store);
+  const announcements = repositoryAnnouncements(community);
 
   async function beginSupport(
     interaction: MessageContextMenuCommandInteraction<"cached">,
@@ -840,13 +847,18 @@ export function commandHandlers(
     if (!interaction.inCachedGuild() || interaction.guildId !== config.guild)
       return;
     try {
-      if (interaction.isChatInputCommand()) {
+      if (interaction.isAutocomplete()) {
+        if (interaction.commandName === "announce")
+          await announcements.autocomplete(interaction);
+      } else if (interaction.isChatInputCommand()) {
         switch (interaction.commandName) {
           case "setup":
             await publisher.open(interaction, "rules");
             break;
           case "announce":
-            await publisher.open(interaction, "announcement");
+            if (interaction.options.getString("post"))
+              await announcements.preview(interaction);
+            else await publisher.open(interaction, "announcement");
             break;
           case "info":
             await interaction.reply({
@@ -884,6 +896,11 @@ export function commandHandlers(
           interaction,
           interaction.customId.startsWith("rules:") ? "rules" : "announcement",
         );
+      } else if (
+        interaction.isButton() &&
+        interaction.customId.startsWith(announcementPrefix)
+      ) {
+        await announcements.button(interaction);
       } else if (
         interaction.isButton() &&
         /^(rules|announcement):/.test(interaction.customId)

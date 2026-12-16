@@ -37,6 +37,7 @@ const communityDestinations = [
   "install-help",
   "roadmap",
   "bugs-and-ideas",
+  "announcements",
 ];
 
 function communityChannels(env: NodeJS.ProcessEnv) {
@@ -84,6 +85,9 @@ export function loadConfig(env = process.env) {
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("Invalid PORT");
 
+  const announcements = env.DISCORD_ANNOUNCEMENTS_CHANNEL_ID?.trim();
+  if (announcements && !/^\d{17,20}$/.test(announcements))
+    throw new Error("Invalid DISCORD_ANNOUNCEMENTS_CHANNEL_ID");
   const contributorRole = env.DISCORD_CONTRIBUTOR_ROLE_ID?.trim();
   const oauthSecret = env.DISCORD_OAUTH_CLIENT_SECRET?.trim();
   const publicUrl = env.BENCHY_PUBLIC_URL?.trim();
@@ -136,6 +140,7 @@ export function loadConfig(env = process.env) {
     moderators: ids("DISCORD_MODERATOR_ROLE_IDS"),
     welcome: id("DISCORD_WELCOME_CHANNEL_ID"),
     rules: id("DISCORD_RULES_CHANNEL_ID"),
+    ...(announcements && { announcements }),
     repository,
     webhookSecret,
     port,

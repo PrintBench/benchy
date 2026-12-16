@@ -5,7 +5,7 @@ Benchy is the PrintBench Discord bot. It announces releases, posts newly opened 
 | Command                                       | What it does                                                                                                         |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `/setup rules`                                | Opens a private Markdown preview and publishes to the configured rules channel.                                      |
-| `/announce [channel]`                         | Previews a Markdown announcement privately before publishing it to a text or announcement channel.                   |
+| `/announce [channel] [post]`                  | Previews a Markdown announcement, or one from the community repository, privately before publishing it.              |
 | [`/community`](#community-publishing)         | Manage scheduled posts and weekly GitHub digests when enabled.                                                       |
 | `/info`                                       | Shares official PrintBench links with the channel.                                                                   |
 | **Apps → Send to Support**                    | Creates an attributed forum post from a selected message and replies with the new link.                              |
@@ -63,9 +63,15 @@ Use **Edit**, **Publish**, or **Cancel** from the private preview. The first pub
 
 ## Publish an announcement
 
-Run `/announce` with **Manage Server**. Use the current text or announcement channel, or choose one with the optional `channel` argument. You need to be able to view it. Give Benchy View Channel, Send Messages, Embed Links, and Read Message History there.
+Run `/announce` with **Manage Server**. It publishes to `DISCORD_ANNOUNCEMENTS_CHANNEL_ID` when set, otherwise to the current text or announcement channel. Choose another with the optional `channel` argument. You need to be able to view it. Give Benchy View Channel, Send Messages, Embed Links, Attach Files and Read Message History there.
 
 Enter a title and up to 4,000 characters in each Markdown field. Benchy previews the branded embed privately and splits long announcements across embeds or messages. Use **Edit**, **Publish**, or **Cancel**. Publishing queues a new post, with Markdown mentions disabled.
+
+### Repository announcements
+
+With [community publishing](#community-publishing) enabled, write announcements in `content/announcements/*.md` in the community repository with `channel: announcements`. They use the built-in `announcement` series, so a leading bold line becomes the embed title and the post carries the same **PrintBench · Announcement** branding without a banner. Give announcements a far-future `publish_at`, such as `2099-01-01T12:00:00+00:00`, to publish them only by hand, or a real time to schedule them like any other post.
+
+Run `/announce post:` and pick the ID from the autocomplete list. Benchy shows a private preview with **Publish** and **Cancel**. Edit the content in the repository and run `/community sync` to refresh it. Publishing goes through the community delivery history, so each announcement posts once and appears in `/community history`. `/community publish id:` works too.
 
 [Discord embed limits](https://docs.discord.com/developers/resources/message#embed-limits)
 
@@ -153,6 +159,7 @@ Publishing is off by default. Benchy uses the existing Discord connection, task 
 | `install-help`      | `DISCORD_INSTALL_HELP_CHANNEL_ID`      |
 | `roadmap`           | `DISCORD_ROADMAP_CHANNEL_ID`           |
 | `bugs-and-ideas`    | `DISCORD_BUGS_AND_IDEAS_CHANNEL_ID`    |
+| `announcements`     | `DISCORD_ANNOUNCEMENTS_CHANNEL_ID`     |
 
 Keep logical names like `general` in Markdown and series settings. Publishing remains off until enabled. The following example starts paused and enables the weekly digest. Set the Discord IDs above and supply the GitHub token separately.
 
@@ -205,7 +212,7 @@ Use `true` or `false` for switches, decimal integers for counts and durations, a
 
 #### Series overrides
 
-Use `COMMUNITY_SERIES_<ID>_<FIELD>` to change one setting at a time. All eight built-in series are wired through Compose. For example, to customise Spotlight, set any of these variables.
+Use `COMMUNITY_SERIES_<ID>_<FIELD>` to change one setting at a time. All nine built-in series are wired through Compose. For example, to customise Spotlight, set any of these variables.
 
 ```dotenv
 COMMUNITY_SERIES_SPOTLIGHT_NAME=PrintBench Spotlight
@@ -234,6 +241,7 @@ Place each banner in `assets/` on the configured branch of the community reposit
 | `showcase`     | `showcase-saturday.png`    |
 | `weekly`       | `weekly.png`               |
 | `installation` | `installation-tips.png`    |
+| `announcement` | none                       |
 
 Set `series` explicitly on new posts. Benchy also recognises the original campaign's bold headings and banner filenames. A leading bold series label is removed from the body, and a distinct heading becomes the embed title when no title is specified. Spotlight accepts the original `spotlight.png` as well as the new filename, preferring the requested file when both exist. Run `/community sync` and `/community preview` after updating banners. Existing published IDs stay published.
 
@@ -261,7 +269,7 @@ PrintBench supports S3-compatible object storage.
 
 - Quote IDs, especially numeric ones. IDs remain unique across files, campaigns and edits within the guild. Reusing a published ID never creates a second delivery. Invalid files and collisions appear in validation results.
 - Specify exactly one of `day` or `publish_at`. Day zero is the local campaign start date. If omitted from configuration, the start date comes from `schedule.json`'s `start_date`. The bot's local publication time takes precedence over the starter's legacy `time_utc`. Calendar days follow daylight saving changes. For local times that are missing or ambiguous, use an explicit timestamp instead. Both `publish_at` and optional `expires_at` require an ISO timestamp with an offset, such as `2027-03-28T12:00:00+01:00`.
-- Use a mapped `channel`, or `channel: default` to inherit a series destination. Series posts default to `embed`, others to `message`. Built-in series are `development`, `tips`, `spotlight`, `labs`, `filament`, `showcase`, `weekly` and `installation`. Use the [series overrides](#series-overrides) to customise them or add more. Series accept name, channel, asset, decimal RGB color, emoji, footer, enabled and local time. Absolute dates take precedence over series times.
+- Use a mapped `channel`, or `channel: default` to inherit a series destination. Series posts default to `embed`, others to `message`. Built-in series are `development`, `tips`, `spotlight`, `labs`, `filament`, `showcase`, `weekly`, `installation` and `announcement`. Use the [series overrides](#series-overrides) to customise them or add more. Series accept name, channel, asset, decimal RGB color, emoji, footer, enabled and local time. Absolute dates take precedence over series times.
 - Override a series banner with `asset: example.png` or suppress with `asset: null`. Use simple filenames with letters, numbers, underscores or hyphens. PNG, JPEG and WebP files have a 10 MiB limit. Markdown files have a 64 KiB limit. Allow room for branding and the delivery marker within 2,000 message characters or 4,096 embed description characters. Oversized posts fail validation.
 - All pings are suppressed unless the file explicitly specifies a quoted `mention_role` ID in `COMMUNITY_MENTION_ROLES` and Benchy can mention that role. Keep repository write access limited to trusted editors.
 - Automatic delivery takes the oldest due post first, breaking ties by descending priority and then ID. Limits use the configured local day and elapsed minutes. Skipped, disabled and expired posts stay out of automatic delivery. Manual publishing can send early and ignores automatic quotas. It still checks enabled state, expiry, permissions and delivery history.
