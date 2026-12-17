@@ -23,7 +23,12 @@ import { eligible } from "../src/community/store.js";
 import { Engine } from "../src/community/engine.js";
 import { GitHub } from "../src/community/provider.js";
 import { generate, period } from "../src/community/digest.js";
-import { destination, format, payload } from "../src/community/publisher.js";
+import {
+  destination,
+  format,
+  payload,
+  postName,
+} from "../src/community/publisher.js";
 import {
   communityInteraction,
   communityCommand,
@@ -590,6 +595,127 @@ test("a timeout after a successful embed send reconciles only Benchy's own marke
   });
   await engine.tick(guild);
   assert.equal(db.row("a")?.message, "bot");
+});
+
+function forumDiscord(
+  create: (options: {
+    name: string;
+    message: MessageCreateOptions;
+    appliedTags: string[];
+  }) => unknown,
+  options: { requireTag?: boolean; tags?: object[] } = {},
+) {
+  const threads = new Collection<string, unknown>();
+  const forum = {
+    type: ChannelType.GuildForum,
+    id: channel,
+    permissionsFor: () => ({ has: () => true }),
+    flags: {
+      has: (flag: string) => flag === "RequireTag" && options.requireTag,
+    },
+    availableTags: options.tags ?? [],
+    threads: {
+      create,
+      fetchActive: async () => ({ threads }),
+      fetchArchived: async () => ({
+        threads: new Collection(),
+        hasMore: false,
+      }),
+    },
+  };
+  const guild = {
+    id: guildId,
+    client: { user: { id: "bot" } },
+    members: { me: {} },
+    channels: { fetch: async () => forum },
+  };
+  return { guild: guild as unknown as Guild, threads };
+}
+
+test("a post to a forum channel becomes a forum post and records its ID", async () => {
+  const { engine, db } = await setup(config(), {
+    "content/a.md": md("a", "day: 1\ntitle: Weekly showcase\nformat: embed"),
+  });
+  const created: unknown[] = [];
+  const { guild } = forumDiscord((options) => {
+    created.push(options);
+    return { id: "post-1" };
+  });
+  await engine.tick(guild);
+  assert.equal(db.row("a")?.status, "published");
+  assert.equal(db.row("a")?.message, "post-1");
+  const [options] = created as {
+    name: string;
+    message: MessageCreateOptions;
+    appliedTags: string[];
+  }[];
+  assert.equal(created.length, 1);
+  assert.equal(options.name, "Weekly showcase");
+  assert.deepEqual(options.appliedTags, []);
+  assert.equal(options.message.nonce, undefined);
+  assert.ok(options.message.embeds?.length);
+});
+
+test("forums that require a tag get the first usable tag, or fail validation", async () => {
+  const tags = [
+    { id: "solved", name: "Solved", moderated: false },
+    { id: "staff", name: "Staff", moderated: true },
+    { id: "showcase", name: "Showcase", moderated: false },
+  ];
+  const { engine, db } = await setup(config(), {
+    "content/a.md": md("a", "day: 1\ntitle: Tagged"),
+  });
+  const created: { appliedTags: string[] }[] = [];
+  const tagged = forumDiscord(
+    (options) => {
+      created.push(options);
+      return { id: "post-2" };
+    },
+    { requireTag: true, tags },
+  );
+  await engine.tick(tagged.guild);
+  assert.deepEqual(created[0].appliedTags, ["showcase"]);
+  assert.equal(db.row("a")?.message, "post-2");
+  const untagged = forumDiscord(() => ({ id: "x" }), {
+    requireTag: true,
+    tags: tags.slice(0, 2),
+  });
+  await assert.rejects(destination(untagged.guild, channel), /requires a tag/);
+});
+
+test("a timeout after a forum post was created recovers the post by its marker", async () => {
+  const { engine, db } = await setup(config(), {
+    "content/a.md": md("a", "day: 1\nformat: embed"),
+  });
+  const { guild, threads } = forumDiscord((options) => {
+    threads.set("post-3", {
+      id: "post-3",
+      ownerId: "bot",
+      createdTimestamp: Date.now(),
+      fetchStarterMessage: async () => ({
+        author: { id: "bot" },
+        content: "",
+        embeds: options.message.embeds,
+      }),
+    });
+    throw new Error("timeout");
+  });
+  await engine.tick(guild);
+  assert.equal(db.row("a")?.status, "published");
+  assert.equal(db.row("a")?.message, "post-3");
+});
+
+test("forum post names use the title, or the series with its date, within 100 characters", () => {
+  const c = config();
+  const name = (fields: string, body?: string) =>
+    postName(parsePost(md("a", fields, body), c, "2020-01-01"), c);
+  assert.equal(name("day: 1\ntitle: Hello"), "Hello");
+  assert.equal(
+    name("day: 1\nseries: showcase"),
+    "Showcase Saturday · 2020-01-02",
+  );
+  assert.equal(name("day: 1", "**Big** _news_\n\nMore text"), "Big news");
+  assert.equal(name("day: 1\ntitle: " + "x".repeat(150)).length, 100);
 });
 
 test("a failed download leaves the previous complete snapshot intact", async () => {

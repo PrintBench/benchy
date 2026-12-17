@@ -7,6 +7,8 @@ import {
   PermissionFlagsBits,
 } from "discord.js";
 import type {
+  AnyThreadChannel,
+  ForumChannel,
   Guild,
   GuildMember,
   GuildTextBasedChannel,
@@ -108,6 +110,22 @@ export async function textChannel(guild: Guild, id: string) {
   ) {
     throw new UserError(
       `Channel ${id} must be a text or announcements channel.`,
+    );
+  }
+  return channel;
+}
+
+// Scheduled community posts may go to a forum, where each one becomes a post.
+export async function textOrForumChannel(guild: Guild, id: string) {
+  const channel = await guild.channels.fetch(id, { force: true });
+  if (
+    !channel ||
+    (channel.type !== ChannelType.GuildText &&
+      channel.type !== ChannelType.GuildAnnouncement &&
+      channel.type !== ChannelType.GuildForum)
+  ) {
+    throw new UserError(
+      `Channel ${id} must be a text, announcements or forum channel.`,
     );
   }
   return channel;
@@ -486,6 +504,51 @@ export async function findRecentMessage(
     if (!oldest || messages.size < 100 || oldest.createdTimestamp < threshold)
       return null;
     before = oldest.id;
+  }
+}
+
+// Finds a forum post that Benchy may have created whose response was lost.
+export async function findRecentForumPost(
+  forum: ForumChannel,
+  bot: string,
+  since: number,
+  matches: (starter: Message) => boolean,
+) {
+  const threshold = since - 5_000;
+  const find = async (threads: Iterable<AnyThreadChannel>) => {
+    for (const thread of threads) {
+      if (thread.ownerId !== bot || (thread.createdTimestamp ?? 0) < threshold)
+        continue;
+      const starter = await thread
+        .fetchStarterMessage({ cache: false })
+        .catch((error) => {
+          if (discordCode(error) !== 10008) throw error;
+          return null;
+        });
+      if (starter && matches(starter)) return thread;
+    }
+    return null;
+  };
+  const active = await forum.threads.fetchActive(false);
+  const existing = await find(active.threads.values());
+  if (existing) return existing;
+  let before: Date | undefined;
+  for (;;) {
+    const archived = await forum.threads.fetchArchived(
+      { before, type: "public", limit: 100 },
+      false,
+    );
+    const found = await find(archived.threads.values());
+    if (found) return found;
+    const oldest = archived.threads.last()?.archiveTimestamp;
+    if (
+      !archived.hasMore ||
+      !oldest ||
+      oldest < threshold ||
+      (before && oldest >= +before)
+    )
+      return null;
+    before = new Date(oldest);
   }
 }
 

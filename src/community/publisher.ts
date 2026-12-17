@@ -1,20 +1,26 @@
 import {
+  ChannelType,
   PermissionFlagsBits as P,
+  type ForumChannel,
   type Guild,
+  type Message,
   type MessageCreateOptions,
 } from "discord.js";
 import {
   assertBotPermissions,
   deliveryIdentity,
   discordStatus,
+  findRecentForumPost,
   findRecentMessage,
+  initialSupportTag,
   textChannel,
+  textOrForumChannel,
   UserError,
 } from "../discord.js";
 import { project } from "../config.js";
 import { printBenchLogo } from "../embeds.js";
 import { errorDetails, log } from "../log.js";
-import { weeklyAsset, type Post, type Settings } from "./content.js";
+import { localDate, weeklyAsset, type Post, type Settings } from "./content.js";
 import type { CommunityStore, Row } from "./store.js";
 
 export function backoff(attempt: number) {
@@ -23,18 +29,54 @@ export function backoff(attempt: number) {
     (1 + Math.random() * 0.3)
   );
 }
-export async function destination(guild: Guild, id: string) {
+const sendPermissions = [
+  P.ViewChannel,
+  P.SendMessages,
+  P.EmbedLinks,
+  P.AttachFiles,
+  P.ReadMessageHistory,
+];
+// Messages only: used where a forum cannot work, such as the welcome message.
+export async function textDestination(guild: Guild, id: string) {
   if (!id) throw new UserError("Channel not mapped");
   const channel = await textChannel(guild, id);
   const bot = guild.members.me ?? (await guild.members.fetchMe());
-  assertBotPermissions(channel, bot, [
-    P.ViewChannel,
-    P.SendMessages,
-    P.EmbedLinks,
-    P.AttachFiles,
-    P.ReadMessageHistory,
-  ]);
+  assertBotPermissions(channel, bot, sendPermissions);
   return channel;
+}
+// Scheduled posts: a message in a text channel, or a new post in a forum.
+// In a forum, Discord's Create Posts permission is Send Messages.
+export async function destination(guild: Guild, id: string) {
+  if (!id) throw new UserError("Channel not mapped");
+  const channel = await textOrForumChannel(guild, id);
+  const bot = guild.members.me ?? (await guild.members.fetchMe());
+  assertBotPermissions(channel, bot, sendPermissions);
+  if (
+    channel.type === ChannelType.GuildForum &&
+    channel.flags.has("RequireTag") &&
+    !initialSupportTag(channel)
+  )
+    throw new UserError(
+      "The forum requires a tag. Add an available non-moderated tag other than Solved.",
+    );
+  return channel;
+}
+// Forum posts need a name of up to 100 characters. A recurring series with no
+// explicit title gets its date so the posts can be told apart.
+export function postName(post: Post, c: Settings) {
+  const brand = post.series ? c.series[post.series] : undefined;
+  const heading = brand && [brand.emoji, brand.name].filter(Boolean).join(" ");
+  const name =
+    post.title ??
+    (heading
+      ? heading + " · " + localDate(post.at, c).toString()
+      : post.body
+          .split("\n")
+          .find((line) => line.trim())!
+          .replace(/[*_`~>#|\\]/g, "")
+          .replace(/\s+/g, " ")
+          .trim());
+  return name.slice(0, 100) || post.id;
 }
 function identity(guild: string, id: string) {
   return deliveryIdentity("community:" + guild + ":" + id);
@@ -129,24 +171,53 @@ export async function recover(guild: Guild, db: CommunityStore, row: Row) {
   const { nonce, footer } = identity(guild.id, row.id);
   const marker = footer.text;
   if (!row.channel) throw new UserError("No recorded destination");
-  const channel = await textChannel(guild, row.channel);
-  const found = await findRecentMessage(
-    channel,
-    row.last,
-    (m) =>
-      m.author.id === guild.client.user.id &&
-      (m.content.endsWith("-# " + marker) ||
-        m.embeds.some(
-          (e) =>
-            e.author?.url === seriesUrl(nonce) ||
-            e.footer?.text.endsWith(marker),
-        )),
-  );
+  const channel = await textOrForumChannel(guild, row.channel);
+  const mine = (m: Message) =>
+    m.author.id === guild.client.user.id &&
+    (m.content.endsWith("-# " + marker) ||
+      m.embeds.some(
+        (e) =>
+          e.author?.url === seriesUrl(nonce) || e.footer?.text.endsWith(marker),
+      ));
+  // A forum post's ID is also the ID of its first message.
+  const found =
+    channel.type === ChannelType.GuildForum
+      ? await findRecentForumPost(channel, guild.client.user.id, row.last, mine)
+      : await findRecentMessage(channel, row.last, mine);
   if (found) {
     db.finish(row.id, row.last, "published", found.id);
     log("info", "community_recovered", { id: row.id, message: found.id });
   }
   return !!found;
+}
+async function deliver(
+  channel: Awaited<ReturnType<typeof destination>>,
+  post: Post,
+  c: Settings,
+  body: MessageCreateOptions,
+) {
+  if (channel.type !== ChannelType.GuildForum)
+    return (await channel.send(body)).id;
+  return (await createForumPost(channel, post, c, body)).id;
+}
+function createForumPost(
+  forum: ForumChannel,
+  post: Post,
+  c: Settings,
+  body: MessageCreateOptions,
+) {
+  const tag = forum.flags.has("RequireTag")
+    ? initialSupportTag(forum)
+    : undefined;
+  // The recovery marker lives in the body, so the nonce is not needed.
+  const message = { ...body };
+  delete message.nonce;
+  delete message.enforceNonce;
+  return forum.threads.create({
+    name: postName(post, c),
+    message,
+    appliedTags: tag ? [tag.id] : [],
+  });
 }
 export async function publish(
   guild: Guild,
@@ -186,7 +257,7 @@ export async function publish(
     if (Date.now() >= (post.expires ?? Infinity))
       throw new UserError("Expired before send");
     sending = true;
-    message = (await channel.send(body)).id;
+    message = await deliver(channel, post, c, body);
   } catch (error) {
     const status = discordStatus(error);
     const ambiguous =
