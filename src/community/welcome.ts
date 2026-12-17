@@ -3,7 +3,7 @@ import { z } from "zod";
 import { project } from "../config.js";
 import { deliveryIdentity, discordCode, quiet, UserError } from "../discord.js";
 import { hash, image, type Settings } from "./content.js";
-import { destination } from "./publisher.js";
+import { textDestination } from "./publisher.js";
 import type { CommunityStore } from "./store.js";
 
 const section = z.strictObject({
@@ -64,7 +64,7 @@ export async function maintainWelcome(
   const file = db.file("assets/" + welcome.asset);
   if (!file) return;
   const id = c.references["welcome-and-rules"];
-  const channel = await destination(guild, id);
+  const channel = await textDestination(guild, id);
   const key = "welcome:" + id;
   const saved = db.read<{ message: string; digest: string } | null>(key, null);
   const digest = hash(
