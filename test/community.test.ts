@@ -190,15 +190,6 @@ test("series overrides, approved pings and Discord limits", () => {
     () => format({ ...post, body: "a".repeat(4097) }, c, guildId),
     /4,096/,
   );
-  assert.throws(
-    () =>
-      format(
-        { ...post, format: "message", body: "a".repeat(2000) },
-        c,
-        guildId,
-      ),
-    /2,000/,
-  );
 });
 test("sync isolates bad files and duplicate IDs, fetches changes and drops deleted assets", async () => {
   const { engine, db, repo } = await setup(config(), {
@@ -299,8 +290,8 @@ test("restart after Discord accepts but SQLite closes during send reconciles the
     messages.set("existing", {
       id: "existing",
       author: { id: "bot" },
-      content: opts.content,
-      embeds: [],
+      content: opts.content ?? "",
+      embeds: opts.embeds ?? [],
     });
     store.close();
     return { id: "existing" };
@@ -373,8 +364,11 @@ test("community commands enforce permissions, confirmation and persistent queue 
       isAutocomplete: () => false,
       memberPermissions: { has: () => allowed },
       deferReply: async () => {},
-      editReply: async (body: { content: string }) => {
-        result = body.content;
+      editReply: async (body: {
+        content?: string;
+        embeds?: { description?: string }[];
+      }) => {
+        result = body.content ?? body.embeds?.[0]?.description ?? "";
       },
       options: {
         getSubcommand: () => name,
@@ -951,7 +945,6 @@ test("digest preview restores a missing weekly image even with an unchanged Git 
     body: "Weekly report",
     channel: "general",
     events: [],
-    format: "embed",
   });
   const count = repo.requests.length;
   const preview = await engine.digest(now, false);
@@ -1114,22 +1107,15 @@ test("starter headings become series labels or titles and Spotlight follows the 
   assert.equal(db.items()[1].post.asset, "spotlight.png");
 });
 
-test("series retain explicit message format, image overrides and unrelated body headings", () => {
+test("series retain image overrides and unrelated body headings", () => {
   const c = config();
   const plain = parsePost(
-    md(
-      "a",
-      "day: 0\nseries: tips\nformat: message\nasset: null",
-      "**Tuesday Tips**\n\nBody",
-    ),
+    md("a", "day: 0\nseries: tips\nasset: null", "**Tuesday Tips**\n\nBody"),
     c,
     "2026-12-14",
   );
   assert.equal(plain.asset, undefined);
-  assert.equal(
-    format(plain, c, guildId).content?.match(/Tuesday Tips/g)?.length,
-    1,
-  );
+  assert.equal(plain.body, "Body");
   const custom = parsePost(
     md(
       "b",
@@ -1141,7 +1127,28 @@ test("series retain explicit message format, image overrides and unrelated body 
   );
   assert.equal(custom.asset, "custom.png");
   assert.equal(custom.body, "**Another heading**\n\nBody");
-  assert.equal(parsePost(md(), c, "2026-12-14").format, "message");
+});
+
+test("every community post is an embed and plain message format is rejected", () => {
+  const c = config();
+  for (const [meta, body] of [
+    ["day: 0", "Plain text with no series"],
+    ["day: 0\nformat: embed", "🎄 **Emoji before the heading**\n\nBody"],
+    ["day: 0\nseries: tips", "**Tuesday Tips**\n\nBody"],
+  ]) {
+    const message = format(
+      parsePost(md("a", meta, body), c, "2026-12-14"),
+      c,
+      guildId,
+    );
+    assert.equal(message.content, undefined);
+    assert.equal(message.embeds?.length, 1);
+    assert.ok((message.embeds![0] as APIEmbed).description);
+  }
+  assert.throws(
+    () => parsePost(md("a", "day: 0\nformat: message"), c, "2026-12-14"),
+    /Remove format: message/,
+  );
 });
 
 test("series delivery recovery uses the header link and still recognises legacy footer markers", async () => {

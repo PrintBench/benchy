@@ -112,7 +112,6 @@ function batch(entries: Entry[], c: Settings, at: number): Post {
     body,
     channel: c.roadmap.channel,
     at,
-    format: "embed",
     enabled: true,
     priority: 0,
     hash: hash(body),
