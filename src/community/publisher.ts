@@ -111,23 +111,6 @@ export function format(
       repliedUser: false,
     },
   };
-  if (post.format === "message") {
-    const content = [
-      prefix,
-      heading && "**" + heading + "**",
-      post.title && "**" + post.title + "**",
-      post.body,
-      brand?.footer,
-      "-# " + footer.text,
-    ]
-      .filter(Boolean)
-      .join("\n");
-    if (content.length > 2000)
-      throw new UserError(
-        "Message exceeds 2,000 characters including branding",
-      );
-    return { ...common, content };
-  }
   if (post.body.length > 4096)
     throw new UserError("Embed description exceeds 4,096 characters");
   return {
@@ -172,6 +155,8 @@ export async function recover(guild: Guild, db: CommunityStore, row: Row) {
   const marker = footer.text;
   if (!row.channel) throw new UserError("No recorded destination");
   const channel = await textOrForumChannel(guild, row.channel);
+  // Community posts used to support plain messages ending in the marker.
+  // Keep recognising them so older deliveries can still be recovered.
   const mine = (m: Message) =>
     m.author.id === guild.client.user.id &&
     (m.content.endsWith("-# " + marker) ||

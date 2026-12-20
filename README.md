@@ -258,7 +258,6 @@ title: "Your Library, Your Storage"
 channel: feature-spotlight
 series: spotlight
 day: 2
-format: embed
 enabled: true
 priority: 1
 tags: [storage]
@@ -271,8 +270,8 @@ PrintBench supports S3-compatible object storage.
 
 - Quote IDs, especially numeric ones. IDs remain unique across files, campaigns and edits within the guild. Reusing a published ID never creates a second delivery. Invalid files and collisions appear in validation results.
 - Specify exactly one of `day` or `publish_at`. Day zero is the local campaign start date. If omitted from configuration, the start date comes from `schedule.json`'s `start_date`. The bot's local publication time takes precedence over the starter's legacy `time_utc`. Calendar days follow daylight saving changes. For local times that are missing or ambiguous, use an explicit timestamp instead. Both `publish_at` and optional `expires_at` require an ISO timestamp with an offset, such as `2027-03-28T12:00:00+01:00`.
-- Use a mapped `channel`, or `channel: default` to inherit a series destination. Series posts default to `embed`, others to `message`. Built-in series are `development`, `tips`, `spotlight`, `labs`, `filament`, `showcase`, `weekly`, `installation` and `announcement`. Use the [series overrides](#series-overrides) to customise them or add more. Series accept name, channel, asset, decimal RGB color, emoji, footer, enabled and local time. Absolute dates take precedence over series times.
-- Override a series banner with `asset: example.png` or suppress with `asset: null`. Use simple filenames with letters, numbers, underscores or hyphens. PNG, JPEG and WebP files have a 10 MiB limit. Markdown files have a 64 KiB limit. Allow room for branding and the delivery marker within 2,000 message characters or 4,096 embed description characters. Oversized posts fail validation.
+- Use a mapped `channel`, or `channel: default` to inherit a series destination. Benchy posts every community post as an embed. Files with `format: message` fail validation, and `format: embed` is accepted but unnecessary. Give posts outside a series a `title`, because only series posts turn a leading bold line into the embed title. Built-in series are `development`, `tips`, `spotlight`, `labs`, `filament`, `showcase`, `weekly`, `installation` and `announcement`. Use the [series overrides](#series-overrides) to customise them or add more. Series accept name, channel, asset, decimal RGB color, emoji, footer, enabled and local time. Absolute dates take precedence over series times.
+- Override a series banner with `asset: example.png` or suppress with `asset: null`. Use simple filenames with letters, numbers, underscores or hyphens. PNG, JPEG and WebP files have a 10 MiB limit. Markdown files have a 64 KiB limit. Keep the body within 4,096 embed description characters. Oversized posts fail validation.
 - All pings are suppressed unless the file explicitly specifies a quoted `mention_role` ID in `COMMUNITY_MENTION_ROLES` and Benchy can mention that role. Keep repository write access limited to trusted editors.
 - Automatic delivery takes the oldest due post first, breaking ties by descending priority and then ID. Limits use the configured local day and elapsed minutes. Skipped, disabled and expired posts stay out of automatic delivery. Manual publishing can send early and ignores automatic quotas. It still checks enabled state, expiry, permissions and delivery history.
 

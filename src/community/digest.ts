@@ -232,7 +232,6 @@ export async function generate(
     asset: brand.asset ?? undefined,
     enabled: true,
     priority: 100,
-    format: "embed",
     at: end,
     hash: hash(body),
     events: keys,
