@@ -3,7 +3,7 @@ updates:
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     ignore:
       - dependency-name: "@types/node"
         update-types: [version-update:semver-major]
@@ -12,6 +12,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      time: 06:00
+      timezone: GB
     ignore:
       - dependency-name: node
         update-types: [version-update:semver-major]
@@ -20,3 +23,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      time: 06:00
+      timezone: GB
