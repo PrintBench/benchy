@@ -7,9 +7,13 @@ import type { APIEmbed } from "discord.js";
 export type Release = {
   id: number;
   tag: string;
+  /** The release title, when it differs from the tag. */
+  name?: string;
   summary: string;
   published: string;
   prerelease: boolean;
+  /** Absent on releases queued before assets were read: those link to compose.yaml. */
+  download?: { label: string; url: string } | null;
 };
 
 export type Ban = {
@@ -28,9 +32,10 @@ export type MemberAudit = Omit<Ban, "id"> & {
 
 /** Jobs that deliver a single message. */
 export type Job =
-  | { kind: "release"; release: Release }
+  | { kind: "release"; repository?: string; release: Release }
   | {
       kind: "activity";
+      repository?: string;
       event: "issue" | "pull";
       delivery: string;
       number: number;
@@ -191,6 +196,30 @@ export class Store {
     );
   }
 
+  /** Records a release and reports whether it is new. Call inside a transaction. */
+  private recordRelease(
+    repository: string,
+    release: Release,
+    announce: boolean,
+  ) {
+    const name = repository.toLowerCase();
+    const insert = this.db.prepare(
+      "INSERT OR IGNORE INTO releases (id) VALUES (?)",
+    );
+    const suffix = release.prerelease ? "prerelease" : "stable";
+    const key = `release:${name}:${release.id}:${suffix}`;
+    const changed = insert.run(key).changes;
+    if (!release.prerelease) {
+      // A stable release already existed. Ignore a later edit that marks it a prerelease.
+      insert.run(`release:${name}:${release.id}:prerelease`);
+    }
+    return Boolean(
+      changed &&
+      announce &&
+      this.enqueue(key, { kind: "release", repository, release }),
+    );
+  }
+
   observeReleases(repository: string, releases: Release[]) {
     return this.transaction(() => {
       const baseline = `release-baseline:${repository.toLowerCase()}`;
@@ -199,33 +228,22 @@ export class Store {
           .prepare("SELECT value FROM metadata WHERE name = ?")
           .get(baseline),
       );
-      const insert = this.db.prepare(
-        "INSERT OR IGNORE INTO releases (id) VALUES (?)",
-      );
       let queued = 0;
-      for (const release of releases) {
-        const suffix = release.prerelease ? "prerelease" : "stable";
-        const key = `release:${repository.toLowerCase()}:${release.id}:${suffix}`;
-        const changed = insert.run(key).changes;
-        if (!release.prerelease) {
-          // A stable release already existed. Ignore a later edit that marks it a prerelease.
-          insert.run(
-            `release:${repository.toLowerCase()}:${release.id}:prerelease`,
-          );
-        }
-        if (
-          changed &&
-          initialized &&
-          this.enqueue(key, { kind: "release", release })
-        )
-          queued++;
-      }
+      for (const release of releases)
+        if (this.recordRelease(repository, release, initialized)) queued++;
       if (!initialized)
         this.db
           .prepare("INSERT INTO metadata VALUES (?, ?)")
           .run(baseline, "1");
       return { initialized, queued };
     });
+  }
+
+  /** Queues a release reported by a webhook. The poller skips it later. */
+  releasePublished(repository: string, release: Release) {
+    return this.transaction(() =>
+      this.recordRelease(repository, release, true),
+    );
   }
 
   rememberScreening(member: string, joined: number) {

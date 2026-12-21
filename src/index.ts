@@ -65,7 +65,14 @@ const client = new Client({
   allowedMentions: quiet,
   rest: { timeout: 15_000, retries: 0 },
 });
-const poll = releasePoller(config.repository, store);
+// Repositories matched only by an owner wildcard announce releases through webhooks.
+const pollers = config.watch.repositories.map(
+  (repository) =>
+    [`poll_releases:${repository}`, releasePoller(repository, store)] as const,
+);
+function pollReleases() {
+  for (const [name, poll] of pollers) startTask(name, poll);
+}
 const active = new Map<string, Promise<void>>();
 const intervals: NodeJS.Timeout[] = [];
 let shuttingDown = false;
@@ -257,9 +264,9 @@ process.once("SIGINT", () => void shutdown());
 server.listen(config.port, "0.0.0.0", () =>
   log("info", "http_listening", { port: config.port }),
 );
-startTask("poll_releases", poll);
+pollReleases();
 intervals.push(
-  setInterval(() => startTask("poll_releases", poll), 5 * 60_000),
+  setInterval(pollReleases, 5 * 60_000),
   setInterval(() => startTask("configure_discord", configureDiscord), 30_000),
   setInterval(() => {
     if (guildReady())

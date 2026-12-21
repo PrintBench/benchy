@@ -309,6 +309,21 @@ function auditMember(name: string, id: string) {
 }
 
 type Greeting = { title: string; description: string };
+
+/** "PrintBench" for the primary repository, else e.g. "PrintBench Pocket". */
+export function productName(repository: string, primary: string) {
+  if (repository.toLowerCase() === primary.toLowerCase()) return "PrintBench";
+  const [owner, name] = repository.split("/");
+  return name
+    .split(/[-_.]+/)
+    .filter(Boolean)
+    .map((word) =>
+      word.toLowerCase() === owner.toLowerCase()
+        ? owner
+        : word[0].toUpperCase() + word.slice(1),
+    )
+    .join(" ");
+}
 function announcement(
   config: Config,
   job: Job,
@@ -318,33 +333,49 @@ function announcement(
   switch (job.kind) {
     case "release": {
       const { release } = job;
+      const repository = job.repository ?? config.repository;
+      const product = productName(repository, config.repository);
       const tag = bounded(escapeMarkdown(release.tag), 150);
-      const base = `https://github.com/${config.repository}/releases`;
+      const title = release.name
+        ? bounded(`${escapeMarkdown(release.name)} · ${tag}`, 256)
+        : tag;
+      const base = `https://github.com/${repository}/releases`;
       const path = encodeURIComponent(release.tag);
       const releaseUrl = `${base}/tag/${path}`;
-      const downloadUrl = `${base}/download/${path}/compose.yaml`;
+      const download =
+        release.download === undefined
+          ? {
+              label: "Download Compose file",
+              url: `${base}/download/${path}/compose.yaml`,
+            }
+          : release.download;
       const summary = release.summary
         ? bounded(escapeMarkdown(release.summary), 1200)
         : "";
-      const buttonsFit = downloadUrl.length <= 512;
+      const buttonsFit =
+        releaseUrl.length <= 512 && (!download || download.url.length <= 512);
       const embed = new EmbedBuilder()
         .setColor(
           release.prerelease ? embedColors.warning : embedColors.printBench,
         )
         .setAuthor({
-          name: release.prerelease
-            ? "PrintBench · Prerelease"
-            : "PrintBench · Release",
+          name: `${product} · ${release.prerelease ? "Prerelease" : "Release"}`,
           iconURL: printBenchLogo,
         })
-        .setTitle(tag)
+        .setTitle(title)
         .setURL(releaseUrl)
         .setTimestamp(new Date(release.published));
       if (!buttonsFit) {
         embed.setDescription(
           [
             summary,
-            `[Release notes](${releaseUrl}) · [Download Compose file](${downloadUrl})`,
+            [
+              `[Release notes](${releaseUrl})`,
+              download &&
+                `[${escapeMarkdown(download.label)}](${download.url})`,
+            ]
+              .filter(Boolean)
+              .join(" · "),
           ]
             .filter(Boolean)
             .join("\n\n"),
@@ -358,7 +389,9 @@ function announcement(
           ? [
               linkButtons(
                 ["Release notes", releaseUrl],
-                ["Download Compose file", downloadUrl],
+                ...(download
+                  ? [[download.label, download.url] as [string, string]]
+                  : []),
               ),
             ]
           : undefined,
@@ -371,7 +404,8 @@ function announcement(
     }
     case "activity": {
       const pull = job.event === "pull";
-      const url = `https://github.com/${config.repository}/${pull ? "pull" : "issues"}/${job.number}`;
+      const repository = job.repository ?? config.repository;
+      const url = `https://github.com/${repository}/${pull ? "pull" : "issues"}/${job.number}`;
       const embed = new EmbedBuilder()
         .setColor(pull ? embedColors.pullRequest : embedColors.issue)
         .setAuthor({
@@ -380,7 +414,7 @@ function announcement(
         .setTitle(bounded(escapeMarkdown(job.title), 256))
         .setURL(url)
         .addFields(
-          { name: "Repository", value: config.repository, inline: true },
+          { name: "Repository", value: repository, inline: true },
           {
             name: "Opened by",
             value: escapeMarkdown(job.author),

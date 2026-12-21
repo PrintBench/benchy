@@ -85,13 +85,37 @@ A member connects GitHub in Discord's **Connections** settings and runs `/contri
 
 [Discord OAuth2](https://docs.discord.com/developers/topics/oauth2) · [GitHub pull request search](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests)
 
+## Watched repositories
+
+Benchy announces releases, opened issues and opened pull requests from `GITHUB_REPOSITORY` and from every repository in `GITHUB_REPOSITORIES`. All repositories share the existing release, pull request and issue channels and ping roles. Each embed links to its own repository.
+
+`GITHUB_REPOSITORIES` takes comma-separated entries:
+
+| Entry                          | Meaning                                                                                       |
+| ------------------------------ | --------------------------------------------------------------------------------------------- |
+| `PrintBench/printbench-pocket` | Watch one repository. Benchy also polls its releases every 5 minutes.                         |
+| `PrintBench/*`                 | Watch every **public** repository the owner has, including ones created later. Webhooks only. |
+| `!PrintBench/benchy`           | Never announce this repository, even when a wildcard matches it.                              |
+
+To watch the whole organization without redeploying Benchy for each new repository:
+
+1. Set `GITHUB_REPOSITORIES=PrintBench/*`, plus any `!owner/name` exclusions, and redeploy.
+2. In the organization's **Settings → Webhooks**, add the same URL and secret used for the repository webhook. Subscribe to **Issues**, **Pull requests** and **Releases**.
+3. Remove the repository webhook from `GITHUB_REPOSITORY`, or its events arrive twice. Benchy ignores the duplicates, but GitHub still sends them.
+
+An organization webhook also reports private repositories. Benchy announces a wildcard match only when the payload marks the repository public. A repository listed by name is announced even if it is private, so list private repositories only when their titles may be shared with the feed audience.
+
+Benchy answers `204` to events from repositories it does not watch, so they do not show as failed deliveries. Releases arrive through the **Releases** webhook event. Exactly listed repositories are also polled. The first poll of a newly listed repository records its existing releases silently. Unauthenticated polling costs about 12 GitHub requests an hour per repository against a limit of 60, so keep the exact list short and use a wildcard for the rest.
+
+Stable releases ping `Release Pings` for every repository. The release embed shows the repository's product name, such as **PrintBench Pocket · Release**, and the release title when it differs from the tag. Its download button links `compose.yaml` when present, otherwise the release's single downloadable asset. Checksums and signatures are ignored, and a release with several downloads shows release notes only.
+
 ## Deploy on Coolify
 
 1. Start with a test Discord server, its own Discord application and token, and a test public GitHub repository. Create a separate Coolify application for each environment. Set `GITHUB_REPOSITORY` to the test repository's full name. The production default is `PrintBench/printbench`.
 2. Create an application from `PrintBench/benchy` using the **Docker Compose** build pack. Set the base directory to `/` and the Compose location to `/compose.yaml`. The [Compose file](compose.yaml) builds the Dockerfile, runs one Benchy instance on internal port **3000**, and creates a writable named volume at `/data`. Coolify recreates the Compose container in place on redeploy.
 3. With a wildcard domain configured, Coolify generates a URL that routes to Benchy. For a custom HTTPS URL, attach `https://benchy.example.com:3000` to the `benchy` service under **Domains**. The public URL omits `:3000`. Enter the required Discord IDs and runtime secrets under **Environment Variables**, using [`.env.example`](.env.example) as a reference. Generate the webhook secret with `openssl rand -hex 32`.
 4. Deploy and check `GET /ready` and the runtime logs. The Docker health check uses `GET /health` so GitHub deliveries can still queue during Discord reconnects. `/ready` reports whether Benchy has validated its channels and registered its Discord commands.
-5. In the source GitHub repository's **Settings → Webhooks**, add `https://YOUR-HOST/webhooks/github`. Use `application/json`, the matching secret, and SSL verification. Subscribe to **Issues** and **Pull requests**. A successful opened event returns `202` once durably queued. Release polling starts automatically and establishes a silent baseline on the first successful check.
+5. In the source GitHub repository's **Settings → Webhooks**, add `https://YOUR-HOST/webhooks/github`. Use `application/json`, the matching secret, and SSL verification. Subscribe to **Issues**, **Pull requests** and **Releases**. A successful opened event returns `202` once durably queued. Release polling starts automatically and establishes a silent baseline on the first successful check. To announce more repositories, see [Watched repositories](#watched-repositories).
 6. Run the [staging checks](#staging-checks). Repeat the deployment with production IDs and a fresh volume once the checks pass. Confirm role/channel permissions before activating the production webhook.
 
 For an existing deployment with a shared GitHub feed, set all four feed variables and update both channel permission overwrites before redeploying. Keep the same SQLite volume so queued notifications and their delivery history are retained.
