@@ -274,7 +274,9 @@ const metadata = z.strictObject({
   priority: z.int().default(0),
   expires_at: z.string().optional(),
   tags: strings,
-  format: z.enum(["message", "embed"]).optional(),
+  // Benchy posts every community post as an embed. `embed` is still
+  // accepted so older files stay valid.
+  format: z.literal("embed").optional(),
   mention_role: snowflake.optional(),
 });
 export type Post = {
@@ -289,7 +291,6 @@ export type Post = {
   asset?: string;
   enabled: boolean;
   priority: number;
-  format: "message" | "embed";
   role?: string;
   body: string;
   hash: string;
@@ -302,7 +303,6 @@ export function hash(value: string) {
 // series IDs existed. Explicit frontmatter always takes precedence.
 function starterSeries(m: z.output<typeof metadata>, heading?: string) {
   if (m.asset === "weekly.png") return "weekly";
-  if (m.format === "message") return;
   if (m.channel === "announcements") return "announcement";
   if (m.asset === "spotlight.png") return "spotlight";
   for (const [id, brand] of Object.entries(defaults)) {
@@ -327,7 +327,12 @@ export function parsePost(source: string, c: Settings, start?: string): Post {
   });
   if (doc.errors.length || doc.warnings.length)
     throw new UserError("Invalid YAML");
-  const result = metadata.safeParse(doc.toJS({ maxAliasCount: 0 }));
+  const raw = doc.toJS({ maxAliasCount: 0 });
+  if (raw?.format === "message")
+    throw new UserError(
+      "Benchy posts every community post as an embed. Remove format: message.",
+    );
+  const result = metadata.safeParse(raw);
   if (!result.success)
     throw new UserError(
       "Invalid metadata: " +
@@ -348,11 +353,7 @@ export function parsePost(source: string, c: Settings, start?: string): Post {
   if (series && brand && heading) {
     const text = heading[1].trim();
     const label = text === brand.name || text === defaults[series]?.name;
-    if (
-      label ||
-      text === title ||
-      (m.format !== "message" && !title && text.length <= 256)
-    ) {
+    if (label || text === title || (!title && text.length <= 256)) {
       if (!label) title = text;
       body = body.slice(heading[0].length).trim();
     }
@@ -391,7 +392,6 @@ export function parsePost(source: string, c: Settings, start?: string): Post {
       (brand?.enabled ?? true) &&
       !(c.digest.enabled && series === "weekly"),
     priority: m.priority,
-    format: m.format ?? (series ? "embed" : "message"),
     role: m.mention_role,
     body,
     hash: hash(source),

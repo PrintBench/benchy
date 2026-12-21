@@ -4,7 +4,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { releasePoller, webServer } from "../src/github.js";
+import { watchList } from "../src/config.js";
+import {
+  acceptDelivery,
+  parseRelease,
+  releasePoller,
+  webServer,
+} from "../src/github.js";
 import { Store } from "../src/store.js";
 
 const repository = "PrintBench/printbench";
@@ -14,7 +20,7 @@ const delivery = "7b68c995-85b5-43ce-af7e-7b669a6e3ab4";
 test("the OAuth callback uses a private response and forwards the authorization state", async (t) => {
   const store = new Store(":memory:");
   const server = webServer(
-    { repository, webhookSecret },
+    { watch: watchList(repository), webhookSecret },
     store,
     () => true,
     () => true,
@@ -44,7 +50,7 @@ test("webhooks verify the exact body, restrict the repository, and persist a sin
   const directory = mkdtempSync(join(tmpdir(), "benchy-webhook-"));
   const store = new Store(directory);
   const server = webServer(
-    { repository, webhookSecret },
+    { watch: watchList(repository), webhookSecret },
     store,
     () => false,
     () => true,
@@ -93,7 +99,7 @@ test("webhooks verify the exact body, restrict the repository, and persist a sin
   assert.equal(
     (await send({ ...payload, repository: { full_name: "other/private" } }))
       .status,
-    403,
+    204,
   );
   assert.equal((await send({ ...payload, action: "edited" })).status, 204);
   assert.equal(
@@ -230,4 +236,130 @@ test("a failed page cannot establish a partial release baseline", async () => {
   } finally {
     store.close();
   }
+});
+
+test("the watch list always includes the primary repository and supports owners and exclusions", () => {
+  assert.deepEqual(
+    watchList(
+      "PrintBench/printbench",
+      " PrintBench/printbench-pocket, Other/*,!other/secret, ,printbench/PRINTBENCH",
+    ),
+    {
+      repositories: ["PrintBench/printbench", "PrintBench/printbench-pocket"],
+      owners: ["Other"],
+      excluded: ["other/secret"],
+    },
+  );
+  assert.deepEqual(
+    watchList("PrintBench/printbench", "!PrintBench/printbench"),
+    {
+      repositories: [],
+      owners: [],
+      excluded: ["PrintBench/printbench"],
+    },
+  );
+  for (const invalid of ["printbench", "!PrintBench/*", "a/b/c", "*/x"])
+    assert.throws(() => watchList("PrintBench/printbench", invalid));
+});
+
+test("webhooks accept watched repositories, skip private wildcard matches, and queue releases once", () => {
+  const store = new Store(":memory:");
+  try {
+    const watch = watchList(repository, "PrintBench/*,!PrintBench/benchy");
+    const opened = (full_name: string, isPrivate: boolean, number: number) =>
+      acceptDelivery(store, watch, "issues", delivery, {
+        repository: { full_name, private: isPrivate },
+        action: "opened",
+        issue: { number, title: "Title", user: { login: "someone" } },
+      });
+    assert.equal(opened("PrintBench/printbench-pocket", false, 1), 202);
+    assert.equal(opened("PrintBench/printbench-community", true, 2), 204);
+    assert.equal(opened("PrintBench/benchy", false, 3), 204);
+    assert.equal(opened("Someone/else", false, 4), 204);
+    // Organization webhook pings have no repository.
+    assert.equal(
+      acceptDelivery(store, watch, "ping", delivery, { zen: "Hi" }),
+      204,
+    );
+
+    const release = {
+      id: 7,
+      tag_name: "android-v1.0.0",
+      name: "PrintBench Pocket for Android",
+      published_at: "2026-12-20T17:24:52Z",
+      prerelease: false,
+      draft: false,
+      body: "Notes",
+      assets: [
+        {
+          name: "PrintBench-Pocket.apk",
+          browser_download_url:
+            "https://github.com/PrintBench/printbench-pocket/releases/download/android-v1.0.0/PrintBench-Pocket.apk",
+        },
+        {
+          name: "SHA256SUMS",
+          browser_download_url:
+            "https://github.com/PrintBench/printbench-pocket/releases/download/android-v1.0.0/SHA256SUMS",
+        },
+      ],
+    };
+    const published = (action: string, data = release) =>
+      acceptDelivery(store, watch, "release", undefined, {
+        repository: {
+          full_name: "PrintBench/printbench-pocket",
+          private: false,
+        },
+        action,
+        release: data,
+      });
+    assert.equal(published("created"), 204);
+    assert.equal(published("published", { ...release, draft: true }), 204);
+    assert.equal(published("published"), 202);
+    assert.equal(published("released"), 202);
+    // The poller's first snapshot of the repository does not repeat it.
+    assert.deepEqual(
+      store.observeReleases("PrintBench/printbench-pocket", [
+        parseRelease(release)!,
+      ]),
+      { initialized: false, queued: 0 },
+    );
+    const jobs = store.nextJobs().map(({ job }) => job);
+    assert.equal(jobs.length, 2);
+    const queued = jobs.find((job) => job.kind === "release");
+    assert.ok(queued?.kind === "release");
+    assert.equal(queued.repository, "PrintBench/printbench-pocket");
+    assert.equal(queued.release.name, "PrintBench Pocket for Android");
+    assert.deepEqual(queued.release.download, {
+      label: "Download PrintBench-Pocket.apk",
+      url: release.assets[0].browser_download_url,
+    });
+  } finally {
+    store.close();
+  }
+});
+
+test("release downloads prefer the Compose file and skip ambiguous assets", () => {
+  const base = {
+    id: 1,
+    tag_name: "v1.0.0",
+    name: "v1.0.0",
+    published_at: "2026-01-01T00:00:00Z",
+    prerelease: false,
+  };
+  const asset = (name: string) => ({
+    name,
+    browser_download_url: `https://github.com/PrintBench/printbench/releases/download/v1.0.0/${name}`,
+  });
+  const parsed = parseRelease({
+    ...base,
+    assets: [asset("clipper.zip"), asset("compose.yaml"), asset("clipper.xpi")],
+  })!;
+  assert.equal(parsed.name, undefined);
+  assert.equal(parsed.download?.label, "Download Compose file");
+  assert.equal(
+    parseRelease({ ...base, assets: [asset("a.zip"), asset("b.zip")] })!
+      .download,
+    null,
+  );
+  assert.equal(parseRelease({ ...base, assets: [] })!.download, null);
 });

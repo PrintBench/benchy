@@ -85,13 +85,37 @@ A member connects GitHub in Discord's **Connections** settings and runs `/contri
 
 [Discord OAuth2](https://docs.discord.com/developers/topics/oauth2) · [GitHub pull request search](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests)
 
+## Watched repositories
+
+Benchy announces releases, opened issues and opened pull requests from `GITHUB_REPOSITORY` and from every repository in `GITHUB_REPOSITORIES`. All repositories share the existing release, pull request and issue channels and ping roles. Each embed links to its own repository.
+
+`GITHUB_REPOSITORIES` takes comma-separated entries:
+
+| Entry                          | Meaning                                                                                       |
+| ------------------------------ | --------------------------------------------------------------------------------------------- |
+| `PrintBench/printbench-pocket` | Watch one repository. Benchy also polls its releases every 5 minutes.                         |
+| `PrintBench/*`                 | Watch every **public** repository the owner has, including ones created later. Webhooks only. |
+| `!PrintBench/benchy`           | Never announce this repository, even when a wildcard matches it.                              |
+
+To watch the whole organization without redeploying Benchy for each new repository:
+
+1. Set `GITHUB_REPOSITORIES=PrintBench/*`, plus any `!owner/name` exclusions, and redeploy.
+2. In the organization's **Settings → Webhooks**, add the same URL and secret used for the repository webhook. Subscribe to **Issues**, **Pull requests** and **Releases**.
+3. Remove the repository webhook from `GITHUB_REPOSITORY`, or its events arrive twice. Benchy ignores the duplicates, but GitHub still sends them.
+
+An organization webhook also reports private repositories. Benchy announces a wildcard match only when the payload marks the repository public. A repository listed by name is announced even if it is private, so list private repositories only when their titles may be shared with the feed audience.
+
+Benchy answers `204` to events from repositories it does not watch, so they do not show as failed deliveries. Releases arrive through the **Releases** webhook event. Exactly listed repositories are also polled. The first poll of a newly listed repository records its existing releases silently. Unauthenticated polling costs about 12 GitHub requests an hour per repository against a limit of 60, so keep the exact list short and use a wildcard for the rest.
+
+Stable releases ping `Release Pings` for every repository. The release embed shows the repository's product name, such as **PrintBench Pocket · Release**, and the release title when it differs from the tag. Its download button links `compose.yaml` when present, otherwise the release's single downloadable asset. Checksums and signatures are ignored, and a release with several downloads shows release notes only.
+
 ## Deploy on Coolify
 
 1. Start with a test Discord server, its own Discord application and token, and a test public GitHub repository. Create a separate Coolify application for each environment. Set `GITHUB_REPOSITORY` to the test repository's full name. The production default is `PrintBench/printbench`.
 2. Create an application from `PrintBench/benchy` using the **Docker Compose** build pack. Set the base directory to `/` and the Compose location to `/compose.yaml`. The [Compose file](compose.yaml) builds the Dockerfile, runs one Benchy instance on internal port **3000**, and creates a writable named volume at `/data`. Coolify recreates the Compose container in place on redeploy.
 3. With a wildcard domain configured, Coolify generates a URL that routes to Benchy. For a custom HTTPS URL, attach `https://benchy.example.com:3000` to the `benchy` service under **Domains**. The public URL omits `:3000`. Enter the required Discord IDs and runtime secrets under **Environment Variables**, using [`.env.example`](.env.example) as a reference. Generate the webhook secret with `openssl rand -hex 32`.
 4. Deploy and check `GET /ready` and the runtime logs. The Docker health check uses `GET /health` so GitHub deliveries can still queue during Discord reconnects. `/ready` reports whether Benchy has validated its channels and registered its Discord commands.
-5. In the source GitHub repository's **Settings → Webhooks**, add `https://YOUR-HOST/webhooks/github`. Use `application/json`, the matching secret, and SSL verification. Subscribe to **Issues** and **Pull requests**. A successful opened event returns `202` once durably queued. Release polling starts automatically and establishes a silent baseline on the first successful check.
+5. In the source GitHub repository's **Settings → Webhooks**, add `https://YOUR-HOST/webhooks/github`. Use `application/json`, the matching secret, and SSL verification. Subscribe to **Issues**, **Pull requests** and **Releases**. A successful opened event returns `202` once durably queued. Release polling starts automatically and establishes a silent baseline on the first successful check. To announce more repositories, see [Watched repositories](#watched-repositories).
 6. Run the [staging checks](#staging-checks). Repeat the deployment with production IDs and a fresh volume once the checks pass. Confirm role/channel permissions before activating the production webhook.
 
 For an existing deployment with a shared GitHub feed, set all four feed variables and update both channel permission overwrites before redeploying. Keep the same SQLite volume so queued notifications and their delivery history are retained.
@@ -146,8 +170,10 @@ Publishing is off by default. Benchy uses the existing Discord connection, task 
 
 1. Disable any legacy publishing workflows, cron jobs and webhook scripts in the content repository. Revoke unused webhook URLs. Review previously sent IDs before enabling automatic delivery. Benchy does not import `state/published.json`.
 2. Set `COMMUNITY_GITHUB_TOKEN` in deployment secrets. Use a fine-grained token or GitHub App installation token with read-only Contents access to the community repository. Include read access to Contents, Issues and Pull requests for the digest repositories. Rotate short-lived tokens externally and restart Benchy with the replacement. Public repositories also work anonymously within GitHub's rate limits. Only include repositories whose activity may be shared with the destination audience.
-3. Set `COMMUNITY_ENABLED=true` and configure your destinations and publishing options in the deployment environment or Compose `.env`. Use text or announcement channel IDs from the server identified by `DISCORD_GUILD_ID`. Leave unused variables empty. Give Benchy **View Channel**, **Read Message History**, **Send Messages**, **Embed Links** and **Attach Files** in each destination. It needs no Administrator permission.
+3. Set `COMMUNITY_ENABLED=true` and configure your destinations and publishing options in the deployment environment or Compose `.env`. Use text, announcement or forum channel IDs from the server identified by `DISCORD_GUILD_ID`. Leave unused variables empty. Give Benchy **View Channel**, **Read Message History**, **Send Messages**, **Embed Links** and **Attach Files** in each destination. In a forum, **Send Messages** is Discord's **Create Posts** permission. It needs no Administrator permission.
 4. Deploy with the existing volume. On first enablement, `COMMUNITY_START_PAUSED=true` allows review before any automatic sends. The saved pause state takes precedence on later restarts. Run `/community validate`, inspect `/community queue`, preview posts and skip any IDs previously sent by another publisher. Run `/community resume confirm:true` when ready. Manual sends are live even while paused.
+
+**Forum destinations.** A post sent to a forum channel becomes a new forum post instead of a message. Its name is the post's `title`, or for a series without a title, the series name and local date, such as `Showcase Saturday · 2026-12-26`. Names are limited to 100 characters. If the forum requires tags, Benchy applies the first available tag that is not moderated and is not **Solved**, and `/community validate` reports a forum with no such tag. The welcome-and-rules channel must still be a text channel because Benchy edits one message in place. Benchy does not follow up in the thread or pin it.
 
 | Logical destination | Environment variable                   |
 | ------------------- | -------------------------------------- |
@@ -256,7 +282,6 @@ title: "Your Library, Your Storage"
 channel: feature-spotlight
 series: spotlight
 day: 2
-format: embed
 enabled: true
 priority: 1
 tags: [storage]
@@ -269,8 +294,8 @@ PrintBench supports S3-compatible object storage.
 
 - Quote IDs, especially numeric ones. IDs remain unique across files, campaigns and edits within the guild. Reusing a published ID never creates a second delivery. Invalid files and collisions appear in validation results.
 - Specify exactly one of `day` or `publish_at`. Day zero is the local campaign start date. If omitted from configuration, the start date comes from `schedule.json`'s `start_date`. The bot's local publication time takes precedence over the starter's legacy `time_utc`. Calendar days follow daylight saving changes. For local times that are missing or ambiguous, use an explicit timestamp instead. Both `publish_at` and optional `expires_at` require an ISO timestamp with an offset, such as `2027-03-28T12:00:00+01:00`.
-- Use a mapped `channel`, or `channel: default` to inherit a series destination. Series posts default to `embed`, others to `message`. Built-in series are `development`, `tips`, `spotlight`, `labs`, `filament`, `showcase`, `weekly`, `installation` and `announcement`. Use the [series overrides](#series-overrides) to customise them or add more. Series accept name, channel, asset, decimal RGB color, emoji, footer, enabled and local time. Absolute dates take precedence over series times.
-- Override a series banner with `asset: example.png` or suppress with `asset: null`. Use simple filenames with letters, numbers, underscores or hyphens. PNG, JPEG and WebP files have a 10 MiB limit. Markdown files have a 64 KiB limit. Allow room for branding and the delivery marker within 2,000 message characters or 4,096 embed description characters. Oversized posts fail validation.
+- Use a mapped `channel`, or `channel: default` to inherit a series destination. Benchy posts every community post as an embed. Files with `format: message` fail validation, and `format: embed` is accepted but unnecessary. Give posts outside a series a `title`, because only series posts turn a leading bold line into the embed title. Built-in series are `development`, `tips`, `spotlight`, `labs`, `filament`, `showcase`, `weekly`, `installation` and `announcement`. Use the [series overrides](#series-overrides) to customise them or add more. Series accept name, channel, asset, decimal RGB color, emoji, footer, enabled and local time. Absolute dates take precedence over series times.
+- Override a series banner with `asset: example.png` or suppress with `asset: null`. Use simple filenames with letters, numbers, underscores or hyphens. PNG, JPEG and WebP files have a 10 MiB limit. Markdown files have a 64 KiB limit. Keep the body within 4,096 embed description characters. Oversized posts fail validation.
 - All pings are suppressed unless the file explicitly specifies a quoted `mention_role` ID in `COMMUNITY_MENTION_ROLES` and Benchy can mention that role. Keep repository write access limited to trusted editors.
 - Automatic delivery takes the oldest due post first, breaking ties by descending priority and then ID. Limits use the configured local day and elapsed minutes. Skipped, disabled and expired posts stay out of automatic delivery. Manual publishing can send early and ignores automatic quotas. It still checks enabled state, expiry, permissions and delivery history.
 

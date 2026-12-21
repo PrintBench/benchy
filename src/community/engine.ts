@@ -12,7 +12,13 @@ import {
 } from "./content.js";
 import { generate, period } from "./digest.js";
 import { GitHub, GitHubAuthenticationError, sync } from "./provider.js";
-import { backoff, destination, publish, recover } from "./publisher.js";
+import {
+  backoff,
+  destination,
+  publish,
+  recover,
+  textDestination,
+} from "./publisher.js";
 import { eligible, type CommunityStore } from "./store.js";
 
 export function explain(error: unknown) {
@@ -67,7 +73,11 @@ export class Engine {
       channels["welcome-and-rules"] = this.c.references["welcome-and-rules"];
     for (const [name, id] of Object.entries(channels)) {
       try {
-        await destination(guild, id);
+        // The welcome message is edited in place, so it needs a text channel.
+        await (name === "welcome-and-rules" ? textDestination : destination)(
+          guild,
+          id,
+        );
       } catch (error) {
         errors.push(name + ": " + explain(error));
       }

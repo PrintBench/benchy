@@ -18,7 +18,7 @@ import type {
   ModalBuilder,
 } from "discord.js";
 import { commandHandlers } from "../src/commands.js";
-import { loadConfig } from "../src/config.js";
+import { loadConfig, watchList } from "../src/config.js";
 import { settings as communitySettings } from "../src/community/content.js";
 import type { Config } from "../src/config.js";
 import { contributorClaims } from "../src/contributors.js";
@@ -26,6 +26,7 @@ import {
   checkDiscordSetup,
   DiscordSetupError,
   drainJobs,
+  productName,
   reconcileMemberEvents,
   validateGuild,
 } from "../src/discord.js";
@@ -76,6 +77,7 @@ const config: Config = {
   welcome,
   rules,
   repository: "PrintBench/printbench",
+  watch: watchList("PrintBench/printbench", "PrintBench/*"),
   webhookSecret: "staging",
   port: 3000,
   dataDirectory: ":memory:",
@@ -1386,7 +1388,7 @@ function enqueueGitHubActivity(store: Store) {
   assert.equal(
     acceptDelivery(
       store,
-      config.repository,
+      config.watch,
       "issues",
       "7b68c995-85b5-43ce-af7e-7b669a6e3ab4",
       {
@@ -1400,7 +1402,7 @@ function enqueueGitHubActivity(store: Store) {
   assert.equal(
     acceptDelivery(
       store,
-      config.repository,
+      config.watch,
       "pull_request",
       "7b68c995-85b5-43ce-af7e-7b669a6e3ab5",
       {
@@ -1649,5 +1651,92 @@ test("invalid community switches and numbers fail validation without leaking val
         COMMUNITY_SCHEDULING_MAX_ATTEMPTS: "0",
       }),
     /scheduling.max_attempts$/,
+  );
+});
+
+test("releases and activity from other watched repositories link to their own repository", async (t) => {
+  const { store, guild, operations } = setup();
+  t.after(() => store.close());
+  const pocket = "PrintBench/printbench-pocket";
+  store.enqueue("release:pocket", {
+    kind: "release",
+    repository: pocket,
+    release: {
+      id: 30,
+      tag: "android-v1.0.0",
+      name: "PrintBench Pocket for Android",
+      published: "2026-12-20T17:24:52Z",
+      prerelease: false,
+      summary: "First Android release",
+      download: {
+        label: "Download PrintBench-Pocket.apk",
+        url: `https://github.com/${pocket}/releases/download/android-v1.0.0/PrintBench-Pocket.apk`,
+      },
+    },
+  });
+  store.enqueue("release:no-download", {
+    kind: "release",
+    repository: pocket,
+    release: {
+      id: 31,
+      tag: "ios-v1.0.0",
+      published: "2026-12-21T09:00:00Z",
+      prerelease: true,
+      summary: "",
+      download: null,
+    },
+  });
+  assert.equal(
+    acceptDelivery(
+      store,
+      config.watch,
+      "issues",
+      "7b68c995-85b5-43ce-af7e-7b669a6e3ab6",
+      {
+        repository: { full_name: pocket, private: false },
+        action: "opened",
+        issue: { number: 4, title: "Crash on launch", user: { login: "a" } },
+      },
+    ),
+    202,
+  );
+  await drainJobs(guild, config, store);
+  const [stable, prerelease, issue] = operations.map(({ message }) => message);
+  assert.equal(operations[0].channel, release);
+  assert.equal(stable.content, `<@&${releaseRole}>`);
+  assert.equal(firstEmbed(stable).author?.name, "PrintBench Pocket · Release");
+  assert.equal(
+    productName("PrintBench/printbench-pocket", config.repository),
+    "PrintBench Pocket",
+  );
+  assert.equal(
+    firstEmbed(stable).title,
+    "PrintBench Pocket for Android · android-v1.0.0",
+  );
+  assert.deepEqual(linkRows(stable), [
+    [
+      [
+        "Release notes",
+        `https://github.com/${pocket}/releases/tag/android-v1.0.0`,
+      ],
+      [
+        "Download PrintBench-Pocket.apk",
+        `https://github.com/${pocket}/releases/download/android-v1.0.0/PrintBench-Pocket.apk`,
+      ],
+    ],
+  ]);
+  assert.equal(
+    firstEmbed(prerelease).author?.name,
+    "PrintBench Pocket · Prerelease",
+  );
+  assert.deepEqual(
+    linkRows(prerelease)[0].map(([label]) => label),
+    ["Release notes"],
+  );
+  assert.equal(operations[2].channel, issueChannel);
+  assert.equal(firstEmbed(issue).url, `https://github.com/${pocket}/issues/4`);
+  assert.deepEqual(
+    firstEmbed(issue).fields?.find(({ name }) => name === "Repository")?.value,
+    pocket,
   );
 });
