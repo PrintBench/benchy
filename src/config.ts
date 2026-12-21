@@ -51,6 +51,52 @@ function communityChannels(env: NodeJS.ProcessEnv) {
   return channels;
 }
 
+/** Repositories whose releases, issues and pull requests Benchy announces. */
+export type Watch = {
+  /** Exact repositories. Benchy polls their releases. */
+  repositories: string[];
+  /** Owners whose public repositories are watched through webhooks. */
+  owners: string[];
+  excluded: string[];
+};
+
+/**
+ * Parses comma-separated `owner/name`, `owner/*` and `!owner/name` entries.
+ * The primary repository is always watched unless it is explicitly excluded.
+ */
+export function watchList(primary: string, raw = ""): Watch {
+  const watch: Watch = { repositories: [], owners: [], excluded: [] };
+  for (const entry of [primary, ...raw.split(",")]) {
+    const value = entry.trim();
+    if (!value) continue;
+    const excluded = value.startsWith("!");
+    const name = excluded ? value.slice(1).trim() : value;
+    const wildcard = name.endsWith("/*");
+    if (
+      !/^[a-z\d-]+\/(?:\*|[a-z\d_.-]+)$/i.test(name) ||
+      (excluded && wildcard)
+    )
+      throw new Error(`Invalid repository ${value} in GITHUB_REPOSITORIES`);
+    const list = excluded
+      ? watch.excluded
+      : wildcard
+        ? watch.owners
+        : watch.repositories;
+    const item = wildcard ? name.slice(0, -2) : name;
+    if (!includes(list, item)) list.push(item);
+  }
+  watch.repositories = watch.repositories.filter(
+    (name) => !includes(watch.excluded, name),
+  );
+  return watch;
+}
+
+/** GitHub names are case-insensitive. Benchy keeps the configured spelling for display. */
+export function includes(list: string[], name: string) {
+  const key = name.toLowerCase();
+  return list.some((item) => item.toLowerCase() === key);
+}
+
 export function loadConfig(env = process.env) {
   function required(name: string) {
     const value = env[name]?.trim();
@@ -78,6 +124,7 @@ export function loadConfig(env = process.env) {
   if (!/^[a-z\d-]+\/[a-z\d_.-]+$/i.test(repository)) {
     throw new Error("Invalid GITHUB_REPOSITORY");
   }
+  const watch = watchList(repository, env.GITHUB_REPOSITORIES);
   const webhookSecret = required("GITHUB_WEBHOOK_SECRET");
   if (webhookSecret.length < 32)
     throw new Error("GITHUB_WEBHOOK_SECRET must be at least 32 characters");
@@ -142,6 +189,7 @@ export function loadConfig(env = process.env) {
     rules: id("DISCORD_RULES_CHANNEL_ID"),
     ...(announcements && { announcements }),
     repository,
+    watch,
     webhookSecret,
     port,
     ...((env.COMMUNITY_CONFIG?.trim() || env.COMMUNITY_ENABLED?.trim()) && {

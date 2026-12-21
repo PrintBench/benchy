@@ -1,8 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage } from "node:http";
-import type { Config } from "./config.js";
-import { contributorCallback } from "./config.js";
+import type { Config, Watch } from "./config.js";
+import { contributorCallback, includes } from "./config.js";
 import { errorDetails, log } from "./log.js";
 import type { Release, Store } from "./store.js";
 
@@ -22,21 +22,56 @@ export function validSignature(
   return timingSafeEqual(expected, Buffer.from(signature.slice(7), "hex"));
 }
 
+/** Returns the canonical name of a repository Benchy watches, or null. */
+export function watchedRepository(watch: Watch, data: unknown) {
+  const repository = object(data);
+  const name = repository.full_name;
+  if (typeof name !== "string" || !/^[a-z\d-]+\/[a-z\d_.-]+$/i.test(name))
+    return null;
+  if (includes(watch.excluded, name)) return null;
+  if (includes(watch.repositories, name)) return name;
+  // An organization webhook also reports private repositories. Only announce public ones.
+  if (
+    includes(watch.owners, name.split("/")[0]) &&
+    repository.private === false
+  )
+    return name;
+  return null;
+}
+
+const releaseActions = new Set(["published", "released", "prereleased"]);
+
 export function acceptDelivery(
   store: Store,
-  repository: string,
+  watch: Watch,
   event: string | undefined,
   delivery: string | undefined,
   data: unknown,
 ) {
+  // Pings and other events need no work. Organization pings carry no repository.
+  if (event !== "issues" && event !== "pull_request" && event !== "release")
+    return 204;
   const payload = object(data);
-  const name = object(payload.repository).full_name;
-  if (
-    typeof name !== "string" ||
-    name.toLowerCase() !== repository.toLowerCase()
-  )
-    return 403;
-  if (event !== "issues" && event !== "pull_request") return 204;
+  const repository = watchedRepository(watch, payload.repository);
+  if (!repository) return 204;
+
+  if (event === "release") {
+    if (
+      typeof payload.action !== "string" ||
+      !releaseActions.has(payload.action)
+    )
+      return 204;
+    let release: Release | null;
+    try {
+      release = parseRelease(payload.release);
+    } catch {
+      return 400;
+    }
+    if (!release) return 204;
+    store.releasePublished(repository, release);
+    return 202;
+  }
+
   if (payload.action !== "opened") return 204;
   if (
     !delivery ||
@@ -61,6 +96,7 @@ export function acceptDelivery(
   const kind = event === "issues" ? "issue" : "pull";
   store.enqueue(`github:${repository.toLowerCase()}:${kind}:${number}`, {
     kind: "activity",
+    repository,
     event: kind,
     delivery,
     number,
@@ -84,7 +120,7 @@ async function rawBody(request: IncomingMessage) {
 }
 
 export function webServer(
-  config: Pick<Config, "repository" | "webhookSecret">,
+  config: Pick<Config, "watch" | "webhookSecret">,
   store: Store,
   ready: () => boolean,
   enabled: () => boolean,
@@ -154,7 +190,7 @@ export function webServer(
         return end(
           acceptDelivery(
             store,
-            config.repository,
+            config.watch,
             typeof event === "string" ? event : undefined,
             typeof delivery === "string" ? delivery : undefined,
             payload,
@@ -169,10 +205,40 @@ export function webServer(
   return server;
 }
 
-function parseRelease(data: unknown): Release | null {
+// Checksums and signatures accompany a download rather than replace it.
+const supportingAsset =
+  /(?:^|[-_.])(?:sha\d*sums?|checksums?)(?:\.txt)?$|\.(?:asc|sig|pem|sha\d+)$/i;
+
+function releaseDownload(assets: unknown): Release["download"] {
+  const files = (Array.isArray(assets) ? assets : [])
+    .map(object)
+    .filter(
+      (asset): asset is { name: string; browser_download_url: string } =>
+        typeof asset.name === "string" &&
+        typeof asset.browser_download_url === "string" &&
+        asset.browser_download_url.startsWith("https://github.com/"),
+    );
+  const compose = files.find(({ name }) => name === "compose.yaml");
+  if (compose)
+    return {
+      label: "Download Compose file",
+      url: compose.browser_download_url,
+    };
+  const downloads = files.filter(({ name }) => !supportingAsset.test(name));
+  if (downloads.length !== 1) return null;
+  const [file] = downloads;
+  return {
+    label: `Download ${file.name}`.slice(0, 80),
+    url: file.browser_download_url,
+  };
+}
+
+export function parseRelease(data: unknown): Release | null {
   const {
     id,
     tag_name: tag,
+    name,
+    assets,
     body,
     published_at: published,
     draft,
@@ -200,7 +266,19 @@ function parseRelease(data: unknown): Release | null {
           .join("\n")
           .slice(0, 800)
       : "";
-  return { id, tag, published, prerelease, summary };
+  const title =
+    typeof name === "string" && name.trim() && name.trim() !== tag
+      ? name.trim().slice(0, 200)
+      : undefined;
+  return {
+    id,
+    tag,
+    ...(title && { name: title }),
+    published,
+    prerelease,
+    summary,
+    download: releaseDownload(assets),
+  };
 }
 
 type Page = { releases: Release[]; etag: string | null; next: string | null };
