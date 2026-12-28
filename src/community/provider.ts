@@ -145,6 +145,8 @@ export async function sync(api: GitHub, db: CommunityStore, c: Settings) {
   if (
     tree.sha === previous.revision &&
     config === previous.config &&
+    // Snapshots saved before exact publish times existed must be parsed again.
+    previous.posts.every((post) => post.timed !== undefined) &&
     (!weekly || db.hasFile("assets/" + weekly)) &&
     (!previous.welcome || db.hasFile("assets/" + previous.welcome.asset))
   ) {

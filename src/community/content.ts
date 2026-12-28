@@ -287,6 +287,8 @@ export type Post = {
   series?: string;
   channel: string;
   at: number;
+  // Set from publish_at, so automatic delivery ignores the pacing limits.
+  timed?: boolean;
   expires?: number;
   asset?: string;
   enabled: boolean;
@@ -385,6 +387,7 @@ export function parsePost(source: string, c: Settings, start?: string): Post {
     series,
     channel,
     at,
+    timed: m.publish_at !== undefined,
     expires,
     asset: (m.asset === undefined ? brand?.asset : m.asset) ?? undefined,
     enabled:
