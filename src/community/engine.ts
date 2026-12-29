@@ -213,6 +213,14 @@ export class Engine {
       db.snapshot().config !== hash(JSON.stringify(c))
     )
       return;
+    // Posts with an exact time skip the daily limit, spacing and digest hold.
+    const timed = db
+      .items()
+      .find((item) => item.post.timed && eligible(item, c, now));
+    if (timed) {
+      await this.send(guild, timed.post, "auto");
+      return;
+    }
     const automatic = c.digest.enabled && c.series.weekly.enabled;
     let reserve = false;
     if (automatic) {
@@ -262,6 +270,7 @@ export class Engine {
       .filter(
         (item) =>
           !item.post.id.startsWith("roadmap:") &&
+          !item.post.timed &&
           eligible(item, c, now) &&
           (!item.post.events || automatic),
       );
