@@ -517,16 +517,112 @@ test("initial pause persists, Sunday reserves the automatic slot and the digest 
   assert.equal(db.row("001")?.status, "published");
 });
 
+test("publish_at posts go out on time without using the daily limit or spacing", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-25T12:00Z"),
+  });
+  const { engine, db } = await setup(config(), {
+    "schedule.json": '{"start_date":"2026-12-25"}',
+    "content/a.md": md("001", "day: 0"),
+    "content/b.md": md("002", "day: 0"),
+    "content/c.md": md("003", "publish_at: 2026-12-25T12:30:00Z"),
+    "content/d.md": md("004", "publish_at: 2026-12-26T11:59:00Z"),
+  });
+  const { guild } = discord();
+  await engine.tick(guild);
+  assert.equal(db.row("001")?.status, "published");
+  t.mock.timers.tick(29 * 60000);
+  await engine.tick(guild);
+  assert.equal(db.row("003"), undefined);
+  t.mock.timers.tick(60000);
+  await engine.tick(guild);
+  assert.equal(db.row("003")?.status, "published");
+  // The daily limit still holds back the second day post.
+  await engine.tick(guild);
+  assert.equal(db.row("002"), undefined);
+  t.mock.timers.setTime(Date.parse("2026-12-26T11:59Z"));
+  // A due publish_at post goes first and leaves the day's slot free.
+  await engine.tick(guild);
+  assert.equal(db.row("004")?.status, "published");
+  assert.equal(db.row("002"), undefined);
+  await engine.tick(guild);
+  assert.equal(db.row("002")?.status, "published");
+});
+
+test("publish_at posts ignore the digest hold but respect pause", async (t) => {
+  // Sunday, before the 18:00 digest.
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-27T12:00Z"),
+  });
+  const { engine, db } = await setup(
+    config({ digest: { enabled: true, repositories: ["PrintBench/app"] } }),
+    {
+      "schedule.json": '{"start_date":"2026-12-27"}',
+      "content/a.md": md("001", "day: 0"),
+      "content/b.md": md("002", "publish_at: 2026-12-27T12:00:00Z"),
+    },
+  );
+  // Only the hold is under test, so do not generate last week's digest.
+  engine.digest = async () => null;
+  const { guild } = discord();
+  db.write("paused", true);
+  await engine.tick(guild);
+  assert.equal(db.row("002"), undefined);
+  db.write("paused", false);
+  await engine.tick(guild);
+  assert.equal(db.row("002")?.status, "published");
+  await engine.tick(guild);
+  assert.equal(db.row("001"), undefined);
+});
+
+test("a rate-limited publish_at post retries automatically", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-25T12:00Z"),
+  });
+  const { engine, db } = await setup(config(), {
+    "content/a.md": md("001", "publish_at: 2026-12-25T12:00:00Z"),
+  });
+  let count = 0;
+  const { guild } = discord(() => {
+    if (++count === 1) throw { status: 429, retry_after: 600 };
+    return { id: "sent" };
+  });
+  await assert.rejects(engine.tick(guild));
+  await engine.tick(guild);
+  assert.equal(count, 1);
+  t.mock.timers.tick(601000);
+  await engine.tick(guild);
+  assert.equal(db.row("001")?.status, "published");
+});
+
+test("sync parses an unchanged tree again when its snapshot predates exact times", async () => {
+  const { engine, db } = await setup(config(), {
+    "content/a.md": md("001", "publish_at: 2026-12-25T12:00:00Z"),
+  });
+  const old = db.snapshot();
+  delete old.posts[0].timed;
+  db.write("snapshot", old);
+  await engine.sync();
+  assert.equal(db.snapshot().posts[0].timed, true);
+});
+
 test("a safe rate-limit retry waits, then recovers without bypassing spacing", async (t) => {
   t.mock.timers.enable({
     apis: ["Date"],
     now: Date.parse("2026-12-14T12:00Z"),
   });
   const { engine, db } = await setup(
-    config({ scheduling: { max_posts_per_day: 2 } }),
+    config({
+      scheduling: { max_posts_per_day: 2 },
+      series: { tips: { asset: null, time: "12:20" } },
+    }),
     {
+      "schedule.json": '{"start_date":"2026-12-14"}',
       "content/a.md": md(),
-      "content/b.md": md("002", "publish_at: 2026-12-14T12:20:00Z"),
+      "content/b.md": md("002", "day: 0\nseries: tips"),
     },
   );
   let count = 0;

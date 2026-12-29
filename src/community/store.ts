@@ -20,6 +20,7 @@ export type Row = {
   channel: string | null;
   message: string | null;
   published: number | null;
+  // 0 manual, 1 automatic, 2 automatic at an exact time outside the pacing limits.
   automatic: number | null;
   events: string;
 };
@@ -259,7 +260,8 @@ export class CommunityStore {
         return false;
       if (
         auto &&
-        (this.read("paused", false) || (!roadmap && this.limited(c, now)))
+        (this.read("paused", false) ||
+          (!roadmap && !post.timed && this.limited(c, now)))
       )
         return false;
       if (post.events) {
@@ -292,7 +294,7 @@ export class CommunityStore {
           post.id,
           now,
           c.channels[post.channel],
-          +auto,
+          auto ? (post.timed ? 2 : 1) : 0,
           JSON.stringify(post.events ?? []),
           post.hash,
           post.series ?? null,
