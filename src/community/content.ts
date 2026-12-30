@@ -257,6 +257,10 @@ export function localDate(now: number, c: Settings) {
     .toZonedDateTimeISO(c.scheduling.timezone)
     .toPlainDate();
 }
+export function midnight(now: number, c: Settings) {
+  return localDate(now, c).toZonedDateTime(c.scheduling.timezone)
+    .epochMilliseconds;
+}
 export function instant(value: string) {
   if (!z.iso.datetime({ offset: true }).safeParse(value).success)
     throw new UserError("Use an ISO timestamp with Z or UTC offset");

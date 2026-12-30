@@ -6,6 +6,7 @@ import { errorDetails, log } from "../log.js";
 import {
   hash,
   localDate,
+  midnight,
   weeklyAsset,
   type Post,
   type Settings,
@@ -264,7 +265,6 @@ export class Engine {
         }
       }
     }
-    if (db.limited(c, now)) return;
     const due = db
       .items()
       .filter(
@@ -272,11 +272,14 @@ export class Engine {
           !item.post.id.startsWith("roadmap:") &&
           !item.post.timed &&
           eligible(item, c, now) &&
-          (!item.post.events || automatic),
+          (!item.post.events || automatic) &&
+          !db.limited(c, now, item.at),
       );
     const digest = due.find((i) => i.post.events);
     if (!digest && reserve) return;
-    const item = digest ?? due[0];
+    // Posts due today go before any still catching up from earlier days.
+    const today = midnight(now, c);
+    const item = digest ?? due.find((i) => i.at >= today) ?? due[0];
     if (item) await this.send(guild, item.post, "auto");
   }
 }
