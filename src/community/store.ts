@@ -1,7 +1,7 @@
 import type { RoadmapState } from "./roadmap.js";
 import type { DatabaseSync } from "node:sqlite";
 import { UserError } from "../discord.js";
-import { hash, localDate, type Post, type Settings } from "./content.js";
+import { hash, midnight, type Post, type Settings } from "./content.js";
 
 export type Row = {
   id: string;
@@ -215,19 +215,20 @@ export class CommunityStore {
         );
     });
   }
-  limited(c: Settings, now: number) {
+  // Posts due before today have their own daily limit, so a post catching up
+  // never takes the slot of one due today. The minimum interval covers both.
+  limited(c: Settings, now: number, at: number) {
     const s = c.scheduling;
-    const midnight = localDate(now, c).toZonedDateTime(
-      s.timezone,
-    ).epochMilliseconds;
+    const today = midnight(now, c);
     const { count, latest } = this.db
       .prepare(
-        `SELECT count(CASE WHEN coalesce(published,last)>=? THEN 1 END) count,
+        `SELECT count(CASE WHEN coalesce(published,last)>=?
+                  AND (coalesce(scheduled,last)<?)=? THEN 1 END) count,
                 max(coalesce(published,last)) latest
          FROM community_history
          WHERE guild=? AND id NOT LIKE 'roadmap:%' AND automatic=1 AND status IN ('published','publishing','uncertain')`,
       )
-      .get(midnight, this.guild)!;
+      .get(today, today, Number(at < today), this.guild)!;
     return (
       Number(count) >= s.max_posts_per_day ||
       (latest != null &&
@@ -261,7 +262,7 @@ export class CommunityStore {
       if (
         auto &&
         (this.read("paused", false) ||
-          (!roadmap && !post.timed && this.limited(c, now)))
+          (!roadmap && !post.timed && this.limited(c, now, current.at)))
       )
         return false;
       if (post.events) {

@@ -550,6 +550,91 @@ test("publish_at posts go out on time without using the daily limit or spacing",
   assert.equal(db.row("002")?.status, "published");
 });
 
+test("late day posts catch up without delaying posts due today", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-28T12:00Z"),
+  });
+  const { engine, db } = await setup(config(), {
+    "schedule.json": '{"start_date":"2026-12-28"}',
+    "content/a.md": md("001", "day: 0"),
+    "content/b.md": md("002", "day: 0"),
+    "content/c.md": md("003", "day: 0"),
+    "content/d.md": md("004", "day: 1"),
+    "content/e.md": md("005", "day: 2"),
+  });
+  const { guild } = discord();
+  const sent = () =>
+    db
+      .history()
+      .filter((r) => r.status === "published")
+      .map((r) => r.id)
+      .sort();
+  const at = async (time: string) => {
+    t.mock.timers.setTime(Date.parse(time));
+    await engine.tick(guild);
+    return sent();
+  };
+  assert.deepEqual(await at("2026-12-28T12:00Z"), ["001"]);
+  assert.deepEqual(await at("2026-12-28T23:59Z"), ["001"]);
+  // One late post a day, leaving the slot for the post due at noon.
+  assert.deepEqual(await at("2026-12-29T00:00Z"), ["001", "002"]);
+  assert.deepEqual(await at("2026-12-29T11:59Z"), ["001", "002"]);
+  assert.deepEqual(await at("2026-12-29T12:00Z"), ["001", "002", "004"]);
+  assert.deepEqual(await at("2026-12-29T23:59Z"), ["001", "002", "004"]);
+  // After an outage, the post due today goes first and spacing still applies.
+  const caught = ["001", "002", "004", "005"];
+  assert.deepEqual(await at("2026-12-30T12:00Z"), caught);
+  assert.deepEqual(await at("2026-12-30T15:59Z"), caught);
+  assert.deepEqual(await at("2026-12-30T16:00Z"), [
+    "001",
+    "002",
+    "003",
+    "004",
+    "005",
+  ]);
+});
+
+test("a post held over digest day follows the digest and leaves Monday on time", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-26T12:00Z"),
+  });
+  const { engine, db } = await setup(
+    config({ digest: { enabled: true, repositories: ["PrintBench/app"] } }),
+    {
+      "schedule.json": '{"start_date":"2026-12-26"}',
+      "content/a.md": md("001", "day: 0"),
+      "content/b.md": md("002", "day: 0"),
+      "content/c.md": md("003", "day: 2"),
+    },
+  );
+  const digest = "weekly:test";
+  engine.digest = async () => null;
+  const { guild } = discord();
+  const at = async (time: string) => {
+    t.mock.timers.setTime(Date.parse(time));
+    await engine.tick(guild);
+  };
+  await at("2026-12-26T12:00Z");
+  assert.equal(db.row("001")?.status, "published");
+  await at("2026-12-27T00:00Z");
+  assert.equal(db.row("002"), undefined);
+  db.write(digest, {
+    ...db.items()[0].post,
+    id: digest,
+    at: Date.parse("2026-12-27T18:00Z"),
+    events: ["test"],
+  });
+  await at("2026-12-27T18:00Z");
+  assert.equal(db.row(digest)?.status, "published");
+  assert.equal(db.row("002"), undefined);
+  await at("2026-12-27T22:00Z");
+  assert.equal(db.row("002")?.status, "published");
+  await at("2026-12-28T12:00Z");
+  assert.equal(db.row("003")?.status, "published");
+});
+
 test("publish_at posts ignore the digest hold but respect pause", async (t) => {
   // Sunday, before the 18:00 digest.
   t.mock.timers.enable({
